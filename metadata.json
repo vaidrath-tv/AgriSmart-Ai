@@ -1,0 +1,6 @@
+{
+  "name": "AgriSmart AI",
+  "description": "AI-Based Smart Water Management System for Small Farmers with Simulated and ESP32 IoT Sensor Support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

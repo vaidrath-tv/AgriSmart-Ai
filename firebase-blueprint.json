@@ -1,0 +1,317 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private farmer profile, location, language, and system preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "farmLocation": { "type": "string", "maxLength": 160 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "kn"] },
+        "units": { "type": "string", "enum": ["metric", "imperial"] },
+        "operatingMode": { "type": "string", "enum": ["SIMULATION", "HARDWARE", "HYBRID"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "preferredLanguage", "units", "operatingMode", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "Farm": {
+      "title": "Farm",
+      "description": "A smallholder farm owned by a farmer.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "location": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "totalArea": { "type": "number" },
+        "areaUnit": { "type": "string", "enum": ["acres", "hectares"] },
+        "tankCapacityLiters": { "type": "number" },
+        "baselineDailyLiters": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "location", "totalArea", "areaUnit", "tankCapacityLiters", "baselineDailyLiters", "createdAt", "updatedAt"]
+    },
+    "Field": {
+      "title": "Field",
+      "description": "An agricultural plot inside a farm with crop and soil configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "area": { "type": "number" },
+        "areaUnit": { "type": "string", "enum": ["acres", "hectares"] },
+        "cropType": { "type": "string", "enum": ["Rice", "Wheat", "Maize", "Tomato", "Sugarcane", "Ragi", "Groundnut", "Vegetables", "Other"] },
+        "soilType": { "type": "string", "enum": ["Sandy", "Clay", "Loamy", "Silty", "Black soil", "Red soil"] },
+        "sowingDate": { "type": "string", "maxLength": 32 },
+        "growthStage": { "type": "string", "enum": ["Germination", "Vegetative", "Flowering", "Grain Filling", "Maturity"] },
+        "targetMoistureMin": { "type": "number" },
+        "targetMoistureMax": { "type": "number" },
+        "flowRateLpm": { "type": "number" },
+        "pumpMode": { "type": "string", "enum": ["MANUAL", "AUTOMATIC"] },
+        "pumpRunning": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "farmId", "name", "area", "areaUnit", "cropType", "soilType", "sowingDate", "growthStage", "targetMoistureMin", "targetMoistureMax", "flowRateLpm", "pumpMode", "pumpRunning", "createdAt", "updatedAt"]
+    },
+    "CropProfile": {
+      "title": "CropProfile",
+      "description": "Farmer-configurable crop moisture and temperature thresholds.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cropType": { "type": "string", "enum": ["Rice", "Wheat", "Maize", "Tomato", "Sugarcane", "Ragi", "Groundnut", "Vegetables", "Other"] },
+        "soilType": { "type": "string", "enum": ["Sandy", "Clay", "Loamy", "Silty", "Black soil", "Red soil"] },
+        "targetMoistureMin": { "type": "number" },
+        "targetMoistureMax": { "type": "number" },
+        "optimalTempMin": { "type": "number" },
+        "optimalTempMax": { "type": "number" },
+        "waterNeedMmPerDay": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "cropType", "soilType", "targetMoistureMin", "targetMoistureMax", "optimalTempMin", "optimalTempMax", "waterNeedMmPerDay", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Registered ESP32 IoT sensor controller paired with a farmer field.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "hardwareModel": { "type": "string", "maxLength": 80 },
+        "firmwareVersion": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["ONLINE", "OFFLINE", "REGISTERED"] },
+        "wifiRssi": { "type": "number" },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "soilSensorOk": { "type": "boolean" },
+        "dhtSensorOk": { "type": "boolean" },
+        "tankSensorOk": { "type": "boolean" },
+        "flowSensorOk": { "type": "boolean" },
+        "lastHeartbeatAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "farmId", "fieldId", "deviceName", "hardwareModel", "firmwareVersion", "status", "soilSensorOk", "dhtSensorOk", "tankSensorOk", "flowSensorOk", "createdAt", "updatedAt"]
+    },
+    "DeviceCredential": {
+      "title": "DeviceCredential",
+      "description": "Non-secret credential metadata (prefix and salted hash reference) for an ESP32 device.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tokenPrefix": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "tokenHash": { "type": "string", "minLength": 16, "maxLength": 256 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deviceId", "tokenPrefix", "tokenHash", "active", "createdAt", "updatedAt"]
+    },
+    "DeviceConfiguration": {
+      "title": "DeviceConfiguration",
+      "description": "Configurable polling, timeout, and calibration parameters for an ESP32 device.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pollingIntervalSec": { "type": "number" },
+        "heartbeatTimeoutSec": { "type": "number" },
+        "moistureCalibrationDry": { "type": "number" },
+        "moistureCalibrationWet": { "type": "number" },
+        "autoControlEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deviceId", "pollingIntervalSec", "heartbeatTimeoutSec", "moistureCalibrationDry", "moistureCalibrationWet", "autoControlEnabled", "createdAt", "updatedAt"]
+    },
+    "DeviceHeartbeat": {
+      "title": "DeviceHeartbeat",
+      "description": "Recorded ESP32 connectivity and health heartbeat telemetry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["ONLINE", "OFFLINE"] },
+        "wifiRssi": { "type": "number" },
+        "uptimeSec": { "type": "number" },
+        "sensorOk": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deviceId", "status", "wifiRssi", "uptimeSec", "sensorOk", "createdAt"]
+    },
+    "SensorReading": {
+      "title": "SensorReading",
+      "description": "Time-series soil, weather, and tank readings with explicit SIMULATED or HARDWARE source.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["SIMULATED", "HARDWARE"] },
+        "soilMoisture": { "type": "number" },
+        "soilTemperature": { "type": "number" },
+        "airTemperature": { "type": "number" },
+        "airHumidity": { "type": "number" },
+        "waterTankLevel": { "type": "number" },
+        "waterFlowRate": { "type": "number" },
+        "rainfallProbability": { "type": "number" },
+        "sensorFault": { "type": "boolean" },
+        "deviceTimestamp": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "farmId", "fieldId", "source", "soilMoisture", "soilTemperature", "airTemperature", "airHumidity", "waterTankLevel", "waterFlowRate", "rainfallProbability", "sensorFault", "deviceTimestamp", "createdAt"]
+    },
+    "IrrigationCommand": {
+      "title": "IrrigationCommand",
+      "description": "Validated pump control command for simulated pump or future ESP32 relay.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["START_PUMP", "STOP_PUMP"] },
+        "mode": { "type": "string", "enum": ["MANUAL", "AUTOMATIC"] },
+        "targetType": { "type": "string", "enum": ["SIMULATED_PUMP", "FUTURE_ESP32_RELAY"] },
+        "durationMinutes": { "type": "number" },
+        "status": { "type": "string", "enum": ["QUEUED", "EXECUTED", "COMPLETED", "REJECTED", "CANCELLED"] },
+        "safetyChecksPassed": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "farmId", "fieldId", "action", "mode", "targetType", "durationMinutes", "status", "safetyChecksPassed", "reason", "createdAt", "updatedAt"]
+    },
+    "IrrigationLog": {
+      "title": "IrrigationLog",
+      "description": "Completed or active irrigation activity log and estimated water consumption.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["MANUAL", "AUTOMATIC"] },
+        "source": { "type": "string", "enum": ["SIMULATED_PUMP", "HARDWARE_RELAY"] },
+        "status": { "type": "string", "enum": ["RUNNING", "COMPLETED", "STOPPED"] },
+        "durationMinutes": { "type": "number" },
+        "waterConsumedLiters": { "type": "number" },
+        "moistureBefore": { "type": "number" },
+        "moistureAfter": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "farmId", "fieldId", "mode", "source", "status", "durationMinutes", "waterConsumedLiters", "moistureBefore", "moistureAfter", "reason", "createdAt", "updatedAt"]
+    },
+    "AiRecommendation": {
+      "title": "AiRecommendation",
+      "description": "Deterministic irrigation decision paired with Gemini farmer-friendly explanation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fieldId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "decision": { "type": "string", "enum": ["IRRIGATE_NOW", "DELAY_RAIN", "NO_IRRIGATION_NEEDED", "CHECK_TANK_LOW", "SENSOR_UNAVAILABLE"] },
+        "recommendedDurationMinutes": { "type": "number" },
+        "estimatedWaterLiters": { "type": "number" },
+        "ruleSummary": { "type": "string", "maxLength": 500 },
+        "aiExplanation": { "type": "string", "maxLength": 2000 },
+        "nextAction": { "type": "string", "maxLength": 300 },
+        "dataSource": { "type": "string", "enum": ["SIMULATED", "HARDWARE"] },
+        "weatherAvailable": { "type": "boolean" },
+        "soilMoistureAtDecision": { "type": "number" },
+        "targetMoistureMin": { "type": "number" },
+        "rainfallProbability": { "type": "number" },
+        "tankLevelAtDecision": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "farmId", "fieldId", "decision", "recommendedDurationMinutes", "estimatedWaterLiters", "ruleSummary", "aiExplanation", "nextAction", "dataSource", "weatherAvailable", "soilMoistureAtDecision", "targetMoistureMin", "rainfallProbability", "tankLevelAtDecision", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Alert and operational notification for soil, weather, tank, pump, and sensor events.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "maxLength": 128 },
+        "fieldId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["LOW_MOISTURE", "HEAVY_RAIN", "LOW_TANK", "PUMP_STARTED", "PUMP_STOPPED", "IRRIGATION_COMPLETED", "SENSOR_OFFLINE", "DEVICE_ALERT"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "severity", "title", "message", "read", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private farmer profile and preferences (strictly owner-accessible PII)."
+    },
+    "/farms/{farmId}": {
+      "schema": { "$ref": "#/entities/Farm" },
+      "description": "Farms owned by the authenticated farmer."
+    },
+    "/fields/{fieldId}": {
+      "schema": { "$ref": "#/entities/Field" },
+      "description": "Fields belonging to a farmer's farm with crop and soil profiles."
+    },
+    "/cropProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/CropProfile" },
+      "description": "Custom farmer crop and soil water thresholds."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Registered ESP32 IoT devices paired with a farmer's field."
+    },
+    "/deviceCredentials/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceCredential" },
+      "description": "Hashed device token metadata for ESP32 authentication."
+    },
+    "/deviceConfigurations/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceConfiguration" },
+      "description": "Polling, timeout, and calibration config for each ESP32 device."
+    },
+    "/deviceHeartbeats/{heartbeatId}": {
+      "schema": { "$ref": "#/entities/DeviceHeartbeat" },
+      "description": "ESP32 connectivity and sensor health heartbeats."
+    },
+    "/sensorReadings/{readingId}": {
+      "schema": { "$ref": "#/entities/SensorReading" },
+      "description": "Historical simulated and hardware sensor telemetry."
+    },
+    "/irrigationCommands/{commandId}": {
+      "schema": { "$ref": "#/entities/IrrigationCommand" },
+      "description": "Validated pump control commands."
+    },
+    "/irrigationLogs/{logId}": {
+      "schema": { "$ref": "#/entities/IrrigationLog" },
+      "description": "Irrigation session logs and water usage estimates."
+    },
+    "/aiRecommendations/{recId}": {
+      "schema": { "$ref": "#/entities/AiRecommendation" },
+      "description": "Deterministic irrigation recommendations with Gemini explanations."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Farmer operational alerts and warnings."
+    }
+  }
+}

@@ -1,0 +1,659 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidNumber(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function ownsFarm(farmId) {
+      return exists(/databases/$(database)/documents/farms/$(farmId)) &&
+             get(/databases/$(database)/documents/farms/$(farmId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsDevice(deviceId) {
+      return exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+             get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+               'uid', 'fullName', 'email', 'preferredLanguage', 'units',
+               'operatingMode', 'notificationsEnabled', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'fullName', 'email', 'phone', 'farmLocation',
+               'preferredLanguage', 'units', 'operatingMode',
+               'notificationsEnabled', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.uid) &&
+             data.uid == request.auth.uid &&
+             isValidString(data.fullName, 1, 120) &&
+             isValidString(data.email, 3, 200) &&
+             isValidOptionalString(data, 'phone', 30) &&
+             isValidOptionalString(data, 'farmLocation', 160) &&
+             data.preferredLanguage in ['en', 'kn'] &&
+             data.units in ['metric', 'imperial'] &&
+             data.operatingMode in ['SIMULATION', 'HARDWARE', 'HYBRID'] &&
+             data.notificationsEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidFarm(data) {
+      return data.keys().hasAll([
+               'ownerId', 'name', 'location', 'totalArea', 'areaUnit',
+               'tankCapacityLiters', 'baselineDailyLiters', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'name', 'location', 'latitude', 'longitude',
+               'totalArea', 'areaUnit', 'tankCapacityLiters',
+               'baselineDailyLiters', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidString(data.name, 1, 120) &&
+             isValidString(data.location, 1, 160) &&
+             isValidOptionalNumber(data, 'latitude', -90, 90) &&
+             isValidOptionalNumber(data, 'longitude', -180, 180) &&
+             isValidNumber(data.totalArea, 0.01, 100000) &&
+             data.areaUnit in ['acres', 'hectares'] &&
+             isValidNumber(data.tankCapacityLiters, 50, 10000000) &&
+             isValidNumber(data.baselineDailyLiters, 10, 1000000) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidField(data) {
+      return data.keys().hasAll([
+               'ownerId', 'farmId', 'name', 'area', 'areaUnit', 'cropType',
+               'soilType', 'sowingDate', 'growthStage', 'targetMoistureMin',
+               'targetMoistureMax', 'flowRateLpm', 'pumpMode', 'pumpRunning',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'name', 'area', 'areaUnit', 'cropType',
+               'soilType', 'sowingDate', 'growthStage', 'targetMoistureMin',
+               'targetMoistureMax', 'flowRateLpm', 'pumpMode', 'pumpRunning',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.farmId) &&
+             isValidString(data.name, 1, 120) &&
+             isValidNumber(data.area, 0.01, 100000) &&
+             data.areaUnit in ['acres', 'hectares'] &&
+             data.cropType in ['Rice', 'Wheat', 'Maize', 'Tomato', 'Sugarcane', 'Ragi', 'Groundnut', 'Vegetables', 'Other'] &&
+             data.soilType in ['Sandy', 'Clay', 'Loamy', 'Silty', 'Black soil', 'Red soil'] &&
+             isValidString(data.sowingDate, 4, 32) &&
+             data.growthStage in ['Germination', 'Vegetative', 'Flowering', 'Grain Filling', 'Maturity'] &&
+             isValidNumber(data.targetMoistureMin, 5, 95) &&
+             isValidNumber(data.targetMoistureMax, 10, 100) &&
+             data.targetMoistureMax > data.targetMoistureMin &&
+             isValidNumber(data.flowRateLpm, 1, 5000) &&
+             data.pumpMode in ['MANUAL', 'AUTOMATIC'] &&
+             data.pumpRunning is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidCropProfile(data) {
+      return data.keys().hasAll([
+               'ownerId', 'cropType', 'soilType', 'targetMoistureMin',
+               'targetMoistureMax', 'optimalTempMin', 'optimalTempMax',
+               'waterNeedMmPerDay', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'cropType', 'soilType', 'targetMoistureMin',
+               'targetMoistureMax', 'optimalTempMin', 'optimalTempMax',
+               'waterNeedMmPerDay', 'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             data.cropType in ['Rice', 'Wheat', 'Maize', 'Tomato', 'Sugarcane', 'Ragi', 'Groundnut', 'Vegetables', 'Other'] &&
+             data.soilType in ['Sandy', 'Clay', 'Loamy', 'Silty', 'Black soil', 'Red soil'] &&
+             isValidNumber(data.targetMoistureMin, 5, 95) &&
+             isValidNumber(data.targetMoistureMax, 10, 100) &&
+             data.targetMoistureMax > data.targetMoistureMin &&
+             isValidNumber(data.optimalTempMin, -10, 50) &&
+             isValidNumber(data.optimalTempMax, 0, 60) &&
+             isValidNumber(data.waterNeedMmPerDay, 0.5, 50) &&
+             isValidOptionalString(data, 'notes', 300) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDevice(data) {
+      return data.keys().hasAll([
+               'ownerId', 'farmId', 'fieldId', 'deviceName', 'hardwareModel',
+               'firmwareVersion', 'status', 'soilSensorOk', 'dhtSensorOk',
+               'tankSensorOk', 'flowSensorOk', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'fieldId', 'deviceName', 'hardwareModel',
+               'firmwareVersion', 'status', 'wifiRssi', 'ipAddress',
+               'soilSensorOk', 'dhtSensorOk', 'tankSensorOk', 'flowSensorOk',
+               'lastHeartbeatAt', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.farmId) &&
+             isValidId(data.fieldId) &&
+             isValidString(data.deviceName, 1, 120) &&
+             isValidString(data.hardwareModel, 1, 80) &&
+             isValidString(data.firmwareVersion, 1, 40) &&
+             data.status in ['ONLINE', 'OFFLINE', 'REGISTERED'] &&
+             isValidOptionalNumber(data, 'wifiRssi', -120, 0) &&
+             isValidOptionalString(data, 'ipAddress', 64) &&
+             data.soilSensorOk is bool &&
+             data.dhtSensorOk is bool &&
+             data.tankSensorOk is bool &&
+             data.flowSensorOk is bool &&
+             isValidOptionalString(data, 'lastHeartbeatAt', 64) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceConfiguration(data) {
+      return data.keys().hasAll([
+               'ownerId', 'deviceId', 'pollingIntervalSec', 'heartbeatTimeoutSec',
+               'moistureCalibrationDry', 'moistureCalibrationWet',
+               'autoControlEnabled', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'deviceId', 'pollingIntervalSec', 'heartbeatTimeoutSec',
+               'moistureCalibrationDry', 'moistureCalibrationWet',
+               'autoControlEnabled', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.deviceId) &&
+             isValidNumber(data.pollingIntervalSec, 5, 3600) &&
+             isValidNumber(data.heartbeatTimeoutSec, 15, 7200) &&
+             isValidNumber(data.moistureCalibrationDry, 0, 4095) &&
+             isValidNumber(data.moistureCalibrationWet, 0, 4095) &&
+             data.autoControlEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceHeartbeat(data) {
+      return data.keys().hasAll([
+               'ownerId', 'deviceId', 'status', 'wifiRssi',
+               'uptimeSec', 'sensorOk', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'deviceId', 'status', 'wifiRssi',
+               'uptimeSec', 'sensorOk', 'createdAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.deviceId) &&
+             data.status in ['ONLINE', 'OFFLINE'] &&
+             isValidNumber(data.wifiRssi, -120, 0) &&
+             isValidNumber(data.uptimeSec, 0, 315360000) &&
+             data.sensorOk is bool &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidSensorReading(data) {
+      return data.keys().hasAll([
+               'ownerId', 'farmId', 'fieldId', 'source', 'soilMoisture',
+               'soilTemperature', 'airTemperature', 'airHumidity',
+               'waterTankLevel', 'waterFlowRate', 'rainfallProbability',
+               'sensorFault', 'deviceTimestamp', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'fieldId', 'deviceId', 'source',
+               'soilMoisture', 'soilTemperature', 'airTemperature',
+               'airHumidity', 'waterTankLevel', 'waterFlowRate',
+               'rainfallProbability', 'sensorFault', 'deviceTimestamp', 'createdAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.farmId) &&
+             isValidId(data.fieldId) &&
+             isValidOptionalString(data, 'deviceId', 128) &&
+             data.source in ['SIMULATED', 'HARDWARE'] &&
+             isValidNumber(data.soilMoisture, 0, 100) &&
+             isValidNumber(data.soilTemperature, -20, 70) &&
+             isValidNumber(data.airTemperature, -30, 70) &&
+             isValidNumber(data.airHumidity, 0, 100) &&
+             isValidNumber(data.waterTankLevel, 0, 100) &&
+             isValidNumber(data.waterFlowRate, 0, 5000) &&
+             isValidNumber(data.rainfallProbability, 0, 100) &&
+             data.sensorFault is bool &&
+             isValidString(data.deviceTimestamp, 4, 64) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidIrrigationCommand(data) {
+      return data.keys().hasAll([
+               'ownerId', 'farmId', 'fieldId', 'action', 'mode', 'targetType',
+               'durationMinutes', 'status', 'safetyChecksPassed', 'reason',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'fieldId', 'deviceId', 'action', 'mode',
+               'targetType', 'durationMinutes', 'status', 'safetyChecksPassed',
+               'reason', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.farmId) &&
+             isValidId(data.fieldId) &&
+             isValidOptionalString(data, 'deviceId', 128) &&
+             data.action in ['START_PUMP', 'STOP_PUMP'] &&
+             data.mode in ['MANUAL', 'AUTOMATIC'] &&
+             data.targetType in ['SIMULATED_PUMP', 'FUTURE_ESP32_RELAY'] &&
+             isValidNumber(data.durationMinutes, 0, 360) &&
+             data.status in ['QUEUED', 'EXECUTED', 'COMPLETED', 'REJECTED', 'CANCELLED'] &&
+             data.safetyChecksPassed is bool &&
+             isValidString(data.reason, 1, 300) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidIrrigationLog(data) {
+      return data.keys().hasAll([
+               'ownerId', 'farmId', 'fieldId', 'mode', 'source', 'status',
+               'durationMinutes', 'waterConsumedLiters', 'moistureBefore',
+               'moistureAfter', 'reason', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'fieldId', 'mode', 'source', 'status',
+               'durationMinutes', 'waterConsumedLiters', 'moistureBefore',
+               'moistureAfter', 'reason', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.farmId) &&
+             isValidId(data.fieldId) &&
+             data.mode in ['MANUAL', 'AUTOMATIC'] &&
+             data.source in ['SIMULATED_PUMP', 'HARDWARE_RELAY'] &&
+             data.status in ['RUNNING', 'COMPLETED', 'STOPPED'] &&
+             isValidNumber(data.durationMinutes, 0, 1440) &&
+             isValidNumber(data.waterConsumedLiters, 0, 1000000) &&
+             isValidNumber(data.moistureBefore, 0, 100) &&
+             isValidNumber(data.moistureAfter, 0, 100) &&
+             isValidString(data.reason, 1, 300) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidAiRecommendation(data) {
+      return data.keys().hasAll([
+               'ownerId', 'farmId', 'fieldId', 'decision',
+               'recommendedDurationMinutes', 'estimatedWaterLiters',
+               'ruleSummary', 'aiExplanation', 'nextAction', 'dataSource',
+               'weatherAvailable', 'soilMoistureAtDecision', 'targetMoistureMin',
+               'rainfallProbability', 'tankLevelAtDecision', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'fieldId', 'decision',
+               'recommendedDurationMinutes', 'estimatedWaterLiters',
+               'ruleSummary', 'aiExplanation', 'nextAction', 'dataSource',
+               'weatherAvailable', 'soilMoistureAtDecision', 'targetMoistureMin',
+               'rainfallProbability', 'tankLevelAtDecision', 'createdAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidId(data.farmId) &&
+             isValidId(data.fieldId) &&
+             data.decision in ['IRRIGATE_NOW', 'DELAY_RAIN', 'NO_IRRIGATION_NEEDED', 'CHECK_TANK_LOW', 'SENSOR_UNAVAILABLE'] &&
+             isValidNumber(data.recommendedDurationMinutes, 0, 360) &&
+             isValidNumber(data.estimatedWaterLiters, 0, 500000) &&
+             isValidString(data.ruleSummary, 1, 500) &&
+             isValidString(data.aiExplanation, 1, 2000) &&
+             isValidString(data.nextAction, 1, 300) &&
+             data.dataSource in ['SIMULATED', 'HARDWARE'] &&
+             data.weatherAvailable is bool &&
+             isValidNumber(data.soilMoistureAtDecision, 0, 100) &&
+             isValidNumber(data.targetMoistureMin, 5, 95) &&
+             isValidNumber(data.rainfallProbability, 0, 100) &&
+             isValidNumber(data.tankLevelAtDecision, 0, 100) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+               'ownerId', 'type', 'severity', 'title', 'message',
+               'read', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'farmId', 'fieldId', 'type', 'severity',
+               'title', 'message', 'read', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.ownerId == request.auth.uid &&
+             isValidOptionalString(data, 'farmId', 128) &&
+             isValidOptionalString(data, 'fieldId', 128) &&
+             data.type in ['LOW_MOISTURE', 'HEAVY_RAIN', 'LOW_TANK', 'PUMP_STARTED', 'PUMP_STOPPED', 'IRRIGATION_COMPLETED', 'SENSOR_OFFLINE', 'DEVICE_ALERT'] &&
+             data.severity in ['info', 'warning', 'critical'] &&
+             isValidString(data.title, 1, 160) &&
+             isValidString(data.message, 1, 500) &&
+             data.read is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules (All 13 Collections)
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().uid == userId &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'phone', 'farmLocation', 'preferredLanguage',
+                         'units', 'operatingMode', 'notificationsEnabled', 'updatedAt'
+                       ]);
+      allow delete: if false;
+    }
+
+    match /farms/{farmId} {
+      allow get: if isValidId(farmId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(farmId) &&
+                       isValidFarm(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+                       isValidId(farmId) &&
+                       isValidFarm(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'location', 'latitude', 'longitude', 'totalArea',
+                         'areaUnit', 'tankCapacityLiters', 'baselineDailyLiters', 'updatedAt'
+                       ]);
+      allow delete: if isVerified() && isValidId(farmId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /fields/{fieldId} {
+      allow get: if isValidId(fieldId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(fieldId) &&
+                       isValidField(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       ownsFarm(incoming().farmId);
+      allow update: if isVerified() &&
+                       isValidId(fieldId) &&
+                       isValidField(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().farmId == existing().farmId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'area', 'areaUnit', 'cropType', 'soilType',
+                           'sowingDate', 'growthStage', 'targetMoistureMin',
+                           'targetMoistureMax', 'flowRateLpm', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'pumpMode', 'pumpRunning', 'updatedAt'
+                         ])
+                       );
+      allow delete: if isVerified() && isValidId(fieldId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /cropProfiles/{profileId} {
+      allow get: if isValidId(profileId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(profileId) &&
+                       isValidCropProfile(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+                       isValidId(profileId) &&
+                       isValidCropProfile(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'cropType', 'soilType', 'targetMoistureMin', 'targetMoistureMax',
+                         'optimalTempMin', 'optimalTempMax', 'waterNeedMmPerDay', 'notes', 'updatedAt'
+                       ]);
+      allow delete: if isVerified() && isValidId(profileId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /devices/{deviceId} {
+      allow get: if isValidId(deviceId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(deviceId) &&
+                       isValidDevice(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       ownsFarm(incoming().farmId);
+      allow update: if isVerified() &&
+                       isValidId(deviceId) &&
+                       isValidDevice(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().farmId == existing().farmId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time && (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'deviceName', 'fieldId', 'hardwareModel', 'firmwareVersion', 'updatedAt'
+                         ]) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'wifiRssi', 'ipAddress', 'soilSensorOk', 'dhtSensorOk',
+                           'tankSensorOk', 'flowSensorOk', 'lastHeartbeatAt', 'updatedAt'
+                         ])
+                       );
+      allow delete: if isVerified() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /deviceCredentials/{deviceId} {
+      allow read, write: if false;
+    }
+
+    match /deviceConfigurations/{deviceId} {
+      allow get: if isValidId(deviceId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(deviceId) &&
+                       isValidDeviceConfiguration(incoming()) &&
+                       incoming().deviceId == deviceId &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       ownsDevice(deviceId);
+      allow update: if isVerified() &&
+                       isValidId(deviceId) &&
+                       isValidDeviceConfiguration(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'pollingIntervalSec', 'heartbeatTimeoutSec',
+                         'moistureCalibrationDry', 'moistureCalibrationWet',
+                         'autoControlEnabled', 'updatedAt'
+                       ]);
+      allow delete: if isVerified() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /deviceHeartbeats/{heartbeatId} {
+      allow get: if isValidId(heartbeatId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(heartbeatId) &&
+                       isValidDeviceHeartbeat(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       ownsDevice(incoming().deviceId);
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(heartbeatId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /sensorReadings/{readingId} {
+      allow get: if isValidId(readingId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(readingId) &&
+                       isValidSensorReading(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       ownsFarm(incoming().farmId);
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(readingId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /irrigationCommands/{commandId} {
+      allow get: if isValidId(commandId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(commandId) &&
+                       isValidIrrigationCommand(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       ownsFarm(incoming().farmId);
+      allow update: if isVerified() &&
+                       isValidId(commandId) &&
+                       isValidIrrigationCommand(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       !(existing().status in ['COMPLETED', 'REJECTED', 'CANCELLED']) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().farmId == existing().farmId &&
+                       incoming().fieldId == existing().fieldId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'reason', 'updatedAt'
+                       ]);
+      allow delete: if isVerified() && isValidId(commandId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /irrigationLogs/{logId} {
+      allow get: if isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(logId) &&
+                       isValidIrrigationLog(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       ownsFarm(incoming().farmId);
+      allow update: if isVerified() &&
+                       isValidId(logId) &&
+                       isValidIrrigationLog(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       !(existing().status in ['COMPLETED', 'STOPPED']) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().farmId == existing().farmId &&
+                       incoming().fieldId == existing().fieldId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'durationMinutes', 'waterConsumedLiters',
+                         'moistureAfter', 'reason', 'updatedAt'
+                       ]);
+      allow delete: if isVerified() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /aiRecommendations/{recId} {
+      allow get: if isValidId(recId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(recId) &&
+                       isValidAiRecommendation(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       ownsFarm(incoming().farmId);
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(recId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() &&
+                       isValidId(notificationId) &&
+                       isValidNotification(incoming()) &&
+                       incoming().createdAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+                       isValidId(notificationId) &&
+                       isValidNotification(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt == request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'read', 'updatedAt'
+                       ]);
+      allow delete: if isVerified() && isValidId(notificationId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}
