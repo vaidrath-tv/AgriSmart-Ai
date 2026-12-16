@@ -13,6 +13,8 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FlaskConical,
   Loader2,
 } from 'lucide-react';
@@ -59,6 +61,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
   const [showEmailProviderHint, setShowEmailProviderHint] = useState(false);
+  const [showEmailForm, setShowEmailForm] = useState(false);
 
   useEffect(() => {
     setPreferredLanguage(language);
@@ -244,72 +247,103 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             {t(language, 'auth_google_btn')}
           </button>
-
-          <div className="relative my-6">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-[#E5ECE4]" />
-            </div>
-            <div className="relative flex justify-center text-xs">
-              <span className="bg-white px-3 text-[#6E7F74]">{t(language, 'auth_or_email')}</span>
-            </div>
-          </div>
-
-          {/* Mode Tabs */}
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F2F5F1] rounded-lg mb-5">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError('');
-                setInfoMsg('');
-              }}
-              className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                mode === 'login'
-                  ? 'bg-white text-[#142019] shadow-xs'
-                  : 'text-[#5E7064] hover:text-[#142019]'
-              }`}
-            >
-              {t(language, 'auth_tab_login')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError('');
-                setInfoMsg('');
-              }}
-              className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                mode === 'register'
-                  ? 'bg-white text-[#142019] shadow-xs'
-                  : 'text-[#5E7064] hover:text-[#142019]'
-              }`}
-            >
-              {t(language, 'auth_tab_register')}
-            </button>
-          </div>
+          <p className="text-[11px] text-[#5E7064] text-center mt-2">
+            {t(language, 'auth_google_hint')}
+          </p>
 
           {error && (
-            <div className="mb-4 p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2.5">
+            <div className="mt-4 p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="space-y-1.5">
+              <div className="space-y-2 flex-1">
                 <p>{error}</p>
                 {showEmailProviderHint && (
-                  <p className="text-red-700">
-                    {language === 'kn'
-                      ? 'Firebase Console → Authentication → Sign-in method ನಲ್ಲಿ Email/Password ಸಕ್ರಿಯಗೊಳಿಸಬಹುದು.'
-                      : 'To enable Email/Password: open Firebase Console → Authentication → Sign-in method → enable Email/Password.'}
-                  </p>
+                  <>
+                    <p className="text-red-700">
+                      {language === 'kn'
+                        ? 'Firebase Console → Authentication → Sign-in method ನಲ್ಲಿ Email/Password ಸಕ್ರಿಯಗೊಳಿಸಬಹುದು.'
+                        : 'To enable Email/Password: open Firebase Console → Authentication → Sign-in method → enable Email/Password.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleGoogleLogin}
+                      disabled={loading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1E5631] text-white font-medium text-xs hover:bg-[#143D22] cursor-pointer"
+                    >
+                      {t(language, 'auth_use_google_now')}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
           )}
 
           {infoMsg && (
-            <div className="mb-4 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2.5">
+            <div className="mt-4 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <p>{infoMsg}</p>
             </div>
           )}
+
+          {/* Optional Email & Password Toggle */}
+          <div className="mt-5">
+            <button
+              type="button"
+              onClick={() => {
+                setShowEmailForm((prev) => !prev);
+                setError('');
+                setInfoMsg('');
+                setShowEmailProviderHint(false);
+              }}
+              className="w-full py-2 px-3 rounded-lg border border-[#E2EAE0] text-xs font-medium text-[#4A5B50] hover:bg-[#F7FAF6] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <span>
+                {showEmailForm
+                  ? t(language, 'auth_hide_email_form')
+                  : t(language, 'auth_show_email_form')}
+              </span>
+              {showEmailForm ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          {showEmailForm && (
+            <div className="mt-5 pt-5 border-t border-[#E5ECE4]">
+              {/* Mode Tabs */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#F2F5F1] rounded-lg mb-5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-white text-[#142019] shadow-xs'
+                      : 'text-[#5E7064] hover:text-[#142019]'
+                  }`}
+                >
+                  {t(language, 'auth_tab_login')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    mode === 'register'
+                      ? 'bg-white text-[#142019] shadow-xs'
+                      : 'text-[#5E7064] hover:text-[#142019]'
+                  }`}
+                >
+                  {t(language, 'auth_tab_register')}
+                </button>
+              </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'register' && (
@@ -447,6 +481,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </button>
             )}
           </form>
+            </div>
+          )}
 
           {/* Clearly Labelled Demo Sandbox */}
           <div className="mt-6 pt-5 border-t border-[#E5ECE4]">
