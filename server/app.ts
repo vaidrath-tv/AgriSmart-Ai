@@ -1012,6 +1012,7 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
             'blob:',
             'https://*.googleusercontent.com',
             'https://*.googleapis.com',
+            'https://server.arcgisonline.com',
           ],
           connectSrc: [
             "'self'",
@@ -1022,6 +1023,7 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
             'https://securetoken.googleapis.com',
             'https://firestore.googleapis.com',
             'https://accounts.google.com',
+            'https://nominatim.openstreetmap.org',
             'wss://*.firestore.googleapis.com',
           ],
           frameSrc: [

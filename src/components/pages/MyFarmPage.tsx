@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Edit3, Plus, Sprout, Trash2 } from 'lucide-react';
+import { Check, Edit3, MapPin, Plus, Sprout, Trash2 } from 'lucide-react';
 import {
   computeRecommendedMoistureBand,
   CROP_OPTIONS,
@@ -10,7 +10,9 @@ import {
   SOIL_OPTIONS,
 } from '../../data/cropProfiles';
 import { cropLabel, formatNum, soilLabel, stageLabel, t } from '../../data/translations';
-import { CropType, Farm, Field, LanguageCode, SoilType } from '../../types';
+import { formatAcresAndGuntas, GUNTAS_PER_ACRE } from '../../lib/geoBoundary';
+import { CropType, Farm, FarmBoundarySavePayload, Field, LanguageCode, SoilType } from '../../types';
+import { FarmBoundaryMap } from '../FarmBoundaryMap';
 
 interface MyFarmPageProps {
   language: LanguageCode;
@@ -26,8 +28,10 @@ interface MyFarmPageProps {
     updates: Pick<
       Farm,
       'name' | 'location' | 'totalArea' | 'areaUnit' | 'tankCapacityLiters' | 'baselineDailyLiters'
-    >
+    > &
+      Partial<FarmBoundarySavePayload>
   ) => Promise<void>;
+  onSaveFarmBoundary?: (farmId: string, boundary: FarmBoundarySavePayload) => Promise<void>;
   onCreateField: (field: Omit<Field, 'id' | 'ownerId'>) => Promise<void>;
   onDeleteField: (fieldId: string) => Promise<void>;
 }
@@ -42,6 +46,7 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
   onSelectField,
   onCreateFarm,
   onUpdateFarm,
+  onSaveFarmBoundary,
   onCreateField,
   onDeleteField,
 }) => {
@@ -63,6 +68,8 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
   const [baselineLiters, setBaselineLiters] = useState(
     String(selectedFarm?.baselineDailyLiters || 1400)
   );
+  const [showFormMapStep, setShowFormMapStep] = useState(false);
+  const [draftBoundary, setDraftBoundary] = useState<FarmBoundarySavePayload | null>(null);
 
   const [showFieldForm, setShowFieldForm] = useState(false);
   const [fieldName, setFieldName] = useState('');
@@ -101,6 +108,22 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
     setFarmAreaUnit(farm.areaUnit);
     setTankCapacity(String(farm.tankCapacityLiters));
     setBaselineLiters(String(farm.baselineDailyLiters));
+    setDraftBoundary(
+      farm.boundaryGeoJson &&
+        typeof farm.boundaryAreaSqm === 'number' &&
+        typeof farm.boundaryAreaAcres === 'number' &&
+        typeof farm.boundaryAreaGuntas === 'number'
+        ? {
+            boundaryGeoJson: farm.boundaryGeoJson,
+            boundaryAreaSqm: farm.boundaryAreaSqm,
+            boundaryAreaAcres: farm.boundaryAreaAcres,
+            boundaryAreaGuntas: farm.boundaryAreaGuntas,
+            latitude: farm.latitude,
+            longitude: farm.longitude,
+          }
+        : null
+    );
+    setShowFormMapStep(false);
     setShowFarmForm(true);
     setFormError('');
   };
@@ -113,6 +136,8 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
     setFarmAreaUnit('acres');
     setTankCapacity('5000');
     setBaselineLiters('1200');
+    setDraftBoundary(null);
+    setShowFormMapStep(true);
     setShowFarmForm(true);
     setFormError('');
   };
@@ -148,6 +173,7 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
           areaUnit: farmAreaUnit,
           tankCapacityLiters: parsedTank,
           baselineDailyLiters: parsedBaseline,
+          ...(draftBoundary || {}),
         });
       } else {
         await onCreateFarm({
@@ -157,10 +183,13 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
           areaUnit: farmAreaUnit,
           tankCapacityLiters: parsedTank,
           baselineDailyLiters: parsedBaseline,
+          ...(draftBoundary || {}),
         });
       }
       setShowFarmForm(false);
       setEditingFarmId(null);
+      setDraftBoundary(null);
+      setShowFormMapStep(false);
     } catch (err: any) {
       setFormError(err?.message || (isKn ? 'ಹೊಲ ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Failed to save farm.'));
     } finally {
@@ -330,6 +359,43 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
                     </span>
                   </div>
                 </div>
+                {typeof farm.boundaryAreaAcres === 'number' && farm.boundaryAreaAcres > 0 && (
+                  <div className="mt-3 pt-2.5 border-t border-black/5 flex items-center gap-1.5 text-[11px] font-medium text-[#1E5631]">
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isKn ? 'ನಕ್ಷೆ ಗಡಿ: ' : 'Map boundary: '}
+                      {
+                        formatAcresAndGuntas(language, {
+                          acres: farm.boundaryAreaAcres,
+                          wholeAcres:
+                            Math.round(
+                              (farm.boundaryAreaAcres - Math.floor(farm.boundaryAreaAcres)) *
+                                GUNTAS_PER_ACRE *
+                                10
+                            ) /
+                              10 >=
+                            GUNTAS_PER_ACRE
+                              ? Math.floor(farm.boundaryAreaAcres) + 1
+                              : Math.floor(farm.boundaryAreaAcres),
+                          remainingGuntas:
+                            Math.round(
+                              (farm.boundaryAreaAcres - Math.floor(farm.boundaryAreaAcres)) *
+                                GUNTAS_PER_ACRE *
+                                10
+                            ) /
+                              10 >=
+                            GUNTAS_PER_ACRE
+                              ? 0
+                              : Math.round(
+                                  (farm.boundaryAreaAcres - Math.floor(farm.boundaryAreaAcres)) *
+                                    GUNTAS_PER_ACRE *
+                                    10
+                                ) / 10,
+                        }).primary
+                      }
+                    </span>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -434,11 +500,74 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
               />
             </div>
           </div>
-          <div className="flex items-center gap-3 pt-2">
+          {/* Mark my land step inside Farm Registration / Edit Form */}
+          <div className="pt-4 border-t border-[#EEF2ED] space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#142019] flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#1E5631]" />
+                  <span>
+                    {isKn
+                      ? 'ಹಂತ 2: ನನ್ನ ಭೂಮಿಯನ್ನು ಗುರುತಿಸಿ (ಐಚ್ಛಿಕ)'
+                      : 'Step 2: Mark my land (Optional)'}
+                  </span>
+                </h3>
+                <p className="text-xs text-[#5E7064] mt-0.5">
+                  {isKn
+                    ? 'ಉಪಗ್ರಹ ನಕ್ಷೆಯಲ್ಲಿ ನಿಮ್ಮ ಹೊಲದ ಮೂಲೆಗಳನ್ನು ಒತ್ತಿ ಗಡಿ ಗುರುತಿಸಿ.'
+                    : 'Tap your field corners on the satellite map to save your boundary.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFormMapStep((v) => !v)}
+                className="min-h-[42px] px-3.5 py-2 rounded-lg border border-[#1E5631] bg-[#EEF6F0] text-[#143D22] text-sm font-medium hover:bg-[#dfeee2] cursor-pointer whitespace-nowrap self-start sm:self-auto"
+              >
+                {showFormMapStep
+                  ? isKn
+                    ? 'ನಕ್ಷೆ ಮರೆಮಾಡಿ'
+                    : 'Hide map'
+                  : draftBoundary
+                    ? isKn
+                      ? 'ಗಡಿ ಬದಲಾಯಿಸಿ'
+                      : 'Edit boundary'
+                    : isKn
+                      ? 'ನಕ್ಷೆ ತೆರೆಯಿರಿ'
+                      : 'Open map'}
+              </button>
+            </div>
+
+            {showFormMapStep && (
+              <FarmBoundaryMap
+                language={language}
+                mode="form"
+                farmName={farmName || undefined}
+                initialBoundaryGeoJson={draftBoundary?.boundaryGeoJson}
+                initialCenter={
+                  draftBoundary?.latitude !== undefined && draftBoundary?.longitude !== undefined
+                    ? { lat: draftBoundary.latitude, lng: draftBoundary.longitude }
+                    : null
+                }
+                heightClassName="h-[320px] sm:h-[380px]"
+                onBoundaryChange={(payload) => {
+                  setDraftBoundary(payload);
+                  if (payload && payload.boundaryAreaAcres > 0) {
+                    setFarmArea(
+                      farmAreaUnit === 'hectares'
+                        ? (payload.boundaryAreaSqm / 10000).toFixed(2)
+                        : payload.boundaryAreaAcres.toFixed(2)
+                    );
+                  }
+                }}
+              />
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] disabled:opacity-60 cursor-pointer"
+              className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] disabled:opacity-60 cursor-pointer"
             >
               {saving
                 ? t(language, 'saving')
@@ -447,20 +576,63 @@ export const MyFarmPage: React.FC<MyFarmPageProps> = ({
                     ? 'ಹೊಲ ನವೀಕರಿಸಿ'
                     : 'Update Farm'
                   : isKn
-                    ? 'ಹೊಲ ಉಳಿಸಿ'
-                    : 'Save Farm'}
+                    ? 'ನನ್ನ ಹೊಲ ಉಳಿಸಿ'
+                    : 'Save my farm'}
             </button>
             {farms.length > 0 && (
               <button
                 type="button"
                 onClick={() => setShowFarmForm(false)}
-                className="px-4 py-2.5 rounded-lg border border-[#CED9CC] text-sm text-[#4A5B50] hover:bg-[#F2F6F1] cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 rounded-lg border border-[#CED9CC] text-sm text-[#4A5B50] hover:bg-[#F2F6F1] cursor-pointer"
               >
                 {t(language, 'cancel')}
               </button>
             )}
           </div>
         </form>
+      )}
+
+      {/* My Farm Map — Standalone Satellite Boundary Viewer & Editor */}
+      {selectedFarm && !showFarmForm && onSaveFarmBoundary && (
+        <section
+          aria-label={isKn ? 'ನನ್ನ ಹೊಲದ ನಕ್ಷೆ' : 'My Farm Map'}
+          className="bg-white border border-[#DCE5DA] rounded-xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#EEF2ED]">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[#142019] flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-[#dc2626]" />
+                <span>{isKn ? 'ನನ್ನ ಹೊಲದ ನಕ್ಷೆ' : 'My Farm Map'}</span>
+              </h2>
+              <p className="text-xs sm:text-sm text-[#5E7064] mt-0.5">
+                {selectedFarm.boundaryGeoJson
+                  ? isKn
+                    ? `${selectedFarm.name} ಹೊಲದ ಉಳಿಸಲಾದ ಗಡಿ ಮತ್ತು ಅಂದಾಜು ವಿಸ್ತೀರ್ಣ.`
+                    : `Saved boundary and approximate area for ${selectedFarm.name}.`
+                  : isKn
+                    ? `ನಿಮ್ಮ ಗ್ರಾಮವನ್ನು ಹುಡುಕಿ ಅಥವಾ "ನನ್ನ ಸ್ಥಳ ಬಳಸಿ" ಒತ್ತಿ ${selectedFarm.name} ಹೊಲದ ಮೂಲೆಗಳನ್ನು ಗುರುತಿಸಿ.`
+                    : `Search your village or tap "Use my location" to mark the corners of ${selectedFarm.name}.`}
+              </p>
+            </div>
+          </div>
+
+          <FarmBoundaryMap
+            key={selectedFarm.id}
+            language={language}
+            mode="standalone"
+            farmName={selectedFarm.name}
+            initialBoundaryGeoJson={selectedFarm.boundaryGeoJson}
+            initialCenter={
+              typeof selectedFarm.latitude === 'number' &&
+              typeof selectedFarm.longitude === 'number'
+                ? { lat: selectedFarm.latitude, lng: selectedFarm.longitude }
+                : null
+            }
+            onSaveBoundary={async (payload) => {
+              await onSaveFarmBoundary(selectedFarm.id, payload);
+            }}
+          />
+        </section>
       )}
 
       {/* Add Field Form */}

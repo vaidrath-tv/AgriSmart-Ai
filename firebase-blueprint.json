@@ -33,6 +33,10 @@
         "areaUnit": { "type": "string", "enum": ["acres", "hectares"] },
         "tankCapacityLiters": { "type": "number" },
         "baselineDailyLiters": { "type": "number" },
+        "boundaryGeoJson": { "type": "string", "maxLength": 16000 },
+        "boundaryAreaSqm": { "type": "number" },
+        "boundaryAreaAcres": { "type": "number" },
+        "boundaryAreaGuntas": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

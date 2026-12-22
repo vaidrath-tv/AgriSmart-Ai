@@ -19,6 +19,7 @@ import {
   AiRecommendationRecord,
   AppNotification,
   Farm,
+  FarmBoundarySavePayload,
   Field,
   IrrigationLog,
   RegisteredDevice,
@@ -105,8 +106,34 @@ export async function listUserFarms(uid: string): Promise<Farm[]> {
   }
 }
 
+function sanitizeBoundaryFields(
+  input: Partial<FarmBoundarySavePayload>
+): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  if (typeof input.latitude === 'number' && Number.isFinite(input.latitude)) {
+    out.latitude = Math.max(-90, Math.min(90, Number(input.latitude.toFixed(6))));
+  }
+  if (typeof input.longitude === 'number' && Number.isFinite(input.longitude)) {
+    out.longitude = Math.max(-180, Math.min(180, Number(input.longitude.toFixed(6))));
+  }
+  if (typeof input.boundaryGeoJson === 'string') {
+    out.boundaryGeoJson = input.boundaryGeoJson.slice(0, 16000);
+  }
+  if (typeof input.boundaryAreaSqm === 'number' && Number.isFinite(input.boundaryAreaSqm)) {
+    out.boundaryAreaSqm = Math.max(0, Math.min(1000000000, Number(input.boundaryAreaSqm.toFixed(2))));
+  }
+  if (typeof input.boundaryAreaAcres === 'number' && Number.isFinite(input.boundaryAreaAcres)) {
+    out.boundaryAreaAcres = Math.max(0, Math.min(250000, Number(input.boundaryAreaAcres.toFixed(4))));
+  }
+  if (typeof input.boundaryAreaGuntas === 'number' && Number.isFinite(input.boundaryAreaGuntas)) {
+    out.boundaryAreaGuntas = Math.max(0, Math.min(10000000, Number(input.boundaryAreaGuntas.toFixed(2))));
+  }
+  return out;
+}
+
 export async function createFarmDoc(uid: string, farm: Omit<Farm, 'id' | 'ownerId'>): Promise<Farm> {
   try {
+    const boundaryFields = sanitizeBoundaryFields(farm);
     const payload = {
       ownerId: uid,
       name: farm.name.trim().slice(0, 120),
@@ -115,6 +142,7 @@ export async function createFarmDoc(uid: string, farm: Omit<Farm, 'id' | 'ownerI
       areaUnit: farm.areaUnit,
       tankCapacityLiters: Math.max(50, Math.min(10000000, Number(farm.tankCapacityLiters) || 5000)),
       baselineDailyLiters: Math.max(10, Math.min(1000000, Number(farm.baselineDailyLiters) || 1200)),
+      ...boundaryFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -128,6 +156,7 @@ export async function createFarmDoc(uid: string, farm: Omit<Farm, 'id' | 'ownerI
       areaUnit: payload.areaUnit,
       tankCapacityLiters: payload.tankCapacityLiters,
       baselineDailyLiters: payload.baselineDailyLiters,
+      ...(boundaryFields as Partial<FarmBoundarySavePayload>),
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, 'farms');
@@ -136,9 +165,11 @@ export async function createFarmDoc(uid: string, farm: Omit<Farm, 'id' | 'ownerI
 
 export async function updateFarmDoc(
   farmId: string,
-  updates: Pick<Farm, 'name' | 'location' | 'totalArea' | 'areaUnit' | 'tankCapacityLiters' | 'baselineDailyLiters'>
+  updates: Pick<Farm, 'name' | 'location' | 'totalArea' | 'areaUnit' | 'tankCapacityLiters' | 'baselineDailyLiters'> &
+    Partial<FarmBoundarySavePayload>
 ): Promise<void> {
   try {
+    const boundaryFields = sanitizeBoundaryFields(updates);
     await updateDoc(doc(db, 'farms', farmId), {
       name: updates.name.trim().slice(0, 120),
       location: updates.location.trim().slice(0, 160),
@@ -146,6 +177,22 @@ export async function updateFarmDoc(
       areaUnit: updates.areaUnit,
       tankCapacityLiters: Math.max(50, Math.min(10000000, Number(updates.tankCapacityLiters) || 5000)),
       baselineDailyLiters: Math.max(10, Math.min(1000000, Number(updates.baselineDailyLiters) || 1200)),
+      ...boundaryFields,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `farms/${farmId}`);
+  }
+}
+
+export async function updateFarmBoundaryDoc(
+  farmId: string,
+  boundary: FarmBoundarySavePayload
+): Promise<void> {
+  try {
+    const boundaryFields = sanitizeBoundaryFields(boundary);
+    await updateDoc(doc(db, 'farms', farmId), {
+      ...boundaryFields,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

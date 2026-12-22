@@ -102,7 +102,8 @@ service cloud.firestore {
              data.keys().hasOnly([
                'ownerId', 'name', 'location', 'latitude', 'longitude',
                'totalArea', 'areaUnit', 'tankCapacityLiters',
-               'baselineDailyLiters', 'createdAt', 'updatedAt'
+               'baselineDailyLiters', 'boundaryGeoJson', 'boundaryAreaSqm',
+               'boundaryAreaAcres', 'boundaryAreaGuntas', 'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.ownerId) &&
              data.ownerId == request.auth.uid &&
@@ -114,6 +115,10 @@ service cloud.firestore {
              data.areaUnit in ['acres', 'hectares'] &&
              isValidNumber(data.tankCapacityLiters, 50, 10000000) &&
              isValidNumber(data.baselineDailyLiters, 10, 1000000) &&
+             isValidOptionalString(data, 'boundaryGeoJson', 16000) &&
+             isValidOptionalNumber(data, 'boundaryAreaSqm', 0, 1000000000) &&
+             isValidOptionalNumber(data, 'boundaryAreaAcres', 0, 250000) &&
+             isValidOptionalNumber(data, 'boundaryAreaGuntas', 0, 10000000) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -434,7 +439,9 @@ service cloud.firestore {
                        incoming().updatedAt == request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'name', 'location', 'latitude', 'longitude', 'totalArea',
-                         'areaUnit', 'tankCapacityLiters', 'baselineDailyLiters', 'updatedAt'
+                         'areaUnit', 'tankCapacityLiters', 'baselineDailyLiters',
+                         'boundaryGeoJson', 'boundaryAreaSqm', 'boundaryAreaAcres',
+                         'boundaryAreaGuntas', 'updatedAt'
                        ]);
       allow delete: if isVerified() && isValidId(farmId) && existing().ownerId == request.auth.uid;
     }

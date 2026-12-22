@@ -43,6 +43,15 @@ export interface UserProfile {
   notificationsEnabled: boolean;
 }
 
+export interface FarmBoundarySavePayload {
+  boundaryGeoJson: string;
+  boundaryAreaSqm: number;
+  boundaryAreaAcres: number;
+  boundaryAreaGuntas: number;
+  latitude?: number;
+  longitude?: number;
+}
+
 export interface Farm {
   id: string;
   ownerId: string;
@@ -54,6 +63,10 @@ export interface Farm {
   areaUnit: 'acres' | 'hectares';
   tankCapacityLiters: number;
   baselineDailyLiters: number;
+  boundaryGeoJson?: string;
+  boundaryAreaSqm?: number;
+  boundaryAreaAcres?: number;
+  boundaryAreaGuntas?: number;
 }
 
 export interface Field {
