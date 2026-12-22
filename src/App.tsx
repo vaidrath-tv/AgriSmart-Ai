@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getRedirectResult, onAuthStateChanged, sendEmailVerification, signOut, User } from 'firebase/auth';
-import { Loader2, Sprout } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { auth } from './lib/firebase';
 import { AuthView, PendingRegistrationMeta } from './components/AuthView';
 import { DashboardShell } from './components/DashboardShell';
@@ -947,7 +947,11 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#F6F8F5] flex items-center justify-center">
         <div className="text-center space-y-3">
-          <Sprout className="w-8 h-8 text-[#1E5631] mx-auto" />
+          <img
+            src="/assets/agrismart-logo.png"
+            alt="AgriSmart AI"
+            className="w-14 h-14 mx-auto object-contain rounded-[22%] ring-1 ring-[#D4E1D2]/80 shadow-xs"
+          />
           <Loader2 className="w-5 h-5 animate-spin text-[#1E5631] mx-auto" />
           <p className="text-xs text-[#5E7064]">{t(language, 'loading_init')}</p>
         </div>
