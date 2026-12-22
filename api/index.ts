@@ -1,7 +1,29 @@
-import { createApiApp } from '../server/app.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createApiApp } from '../server/app.js';
 
 // Vercel Serverless Function entrypoint for all /api/* routes.
-// Never call app.listen() here; Vercel invokes the exported Express handler directly.
+// Never call app.listen() here; Vercel invokes the exported handler directly.
 const app = createApiApp({ attachErrorHandler: true });
 
-export default app;
+export default function handler(req: IncomingMessage, res: ServerResponse) {
+  const rawUrl = req.url || '/';
+
+  // When vercel.json rewrites /api/:path* -> /api/index?__path=:path*,
+  // restore req.url back to /api/<path> while preserving all original query parameters.
+  if (rawUrl.startsWith('/api/index')) {
+    try {
+      const parsed = new URL(rawUrl, 'http://localhost');
+      const rewrittenPath = parsed.searchParams.get('__path');
+      if (rewrittenPath !== null) {
+        parsed.searchParams.delete('__path');
+        const cleanPath = rewrittenPath.replace(/^\/+/, '');
+        const remainingQuery = parsed.searchParams.toString();
+        req.url = `/api/${cleanPath}${remainingQuery ? `?${remainingQuery}` : ''}`;
+      }
+    } catch {
+      // Fall through with original req.url
+    }
+  }
+
+  return app(req as any, res as any);
+}

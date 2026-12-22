@@ -238,6 +238,8 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isDemoSandbox, setIsDemoSandbox] = useState(false);
+  const isDemoSandboxRef = useRef(false);
+  isDemoSandboxRef.current = isDemoSandbox;
   const [demoSandboxId, setDemoSandboxId] = useState('');
   const [showAuthScreen, setShowAuthScreen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
@@ -411,7 +413,7 @@ export default function App() {
       setAuthReady(true);
 
       if (!user) {
-        if (!isDemoSandbox) {
+        if (!isDemoSandboxRef.current) {
           setProfile(null);
           setFarms([]);
           setFields([]);
@@ -427,24 +429,38 @@ export default function App() {
       setShowAuthScreen(false);
       setLoadingWorkspace(true);
 
+      const meta = pendingRegRef.current;
+      const fallbackProfile: UserProfile = {
+        uid: user.uid,
+        fullName:
+          meta?.fullName ||
+          user.displayName ||
+          user.email?.split('@')[0] ||
+          (languageRef.current === 'kn' ? 'ರೈತರು' : 'Farmer'),
+        email: user.email || '',
+        phone: meta?.phone || '',
+        farmLocation: meta?.farmLocation || 'Mysuru, Karnataka',
+        preferredLanguage: meta?.preferredLanguage || languageRef.current || 'kn',
+        units: 'metric',
+        operatingMode: 'SIMULATION',
+        notificationsEnabled: true,
+      };
+
       try {
-        let userProf = await getUserProfile(user.uid);
+        let userProf: UserProfile | null = null;
+        try {
+          userProf = await getUserProfile(user.uid);
+        } catch (profileReadErr) {
+          console.warn('Unable to read Firestore user profile, using auth fallback:', profileReadErr);
+        }
+
         if (!userProf) {
-          const meta = pendingRegRef.current;
-          userProf = {
-            uid: user.uid,
-            fullName: meta?.fullName || user.displayName || user.email?.split('@')[0] || (languageRef.current === 'kn' ? 'ರೈತರು' : 'Farmer'),
-            email: user.email || '',
-            phone: meta?.phone || '',
-            farmLocation: meta?.farmLocation || 'Mysuru, Karnataka',
-            preferredLanguage: meta?.preferredLanguage || languageRef.current || 'kn',
-            units: 'metric',
-            operatingMode: 'SIMULATION',
-            notificationsEnabled: true,
-          };
+          userProf = fallbackProfile;
           pendingRegRef.current = null;
           if (user.emailVerified) {
-            await createOrUpdateUserProfile(userProf, true);
+            await createOrUpdateUserProfile(userProf, true).catch((profileWriteErr) => {
+              console.warn('Unable to save initial Firestore user profile:', profileWriteErr);
+            });
           }
         }
         setProfile(userProf);
@@ -452,16 +468,23 @@ export default function App() {
           setLanguage(userProf.preferredLanguage);
         }
 
-        const [loadedFarms, loadedFields, loadedLogs, loadedRecs, loadedNotifs, loadedReadings, fsDevices] =
-          await Promise.all([
-            listUserFarms(user.uid),
-            listUserFields(user.uid),
-            listIrrigationLogs(user.uid),
-            listRecommendations(user.uid),
-            listNotifications(user.uid),
-            listSensorReadings(user.uid),
-            listUserDevicesDoc(user.uid),
-          ]);
+        const settled = await Promise.allSettled([
+          listUserFarms(user.uid),
+          listUserFields(user.uid),
+          listIrrigationLogs(user.uid),
+          listRecommendations(user.uid),
+          listNotifications(user.uid),
+          listSensorReadings(user.uid),
+          listUserDevicesDoc(user.uid),
+        ]);
+
+        const loadedFarms = settled[0].status === 'fulfilled' ? settled[0].value : [];
+        const loadedFields = settled[1].status === 'fulfilled' ? settled[1].value : [];
+        const loadedLogs = settled[2].status === 'fulfilled' ? settled[2].value : [];
+        const loadedRecs = settled[3].status === 'fulfilled' ? settled[3].value : [];
+        const loadedNotifs = settled[4].status === 'fulfilled' ? settled[4].value : [];
+        const loadedReadings = settled[5].status === 'fulfilled' ? settled[5].value : [];
+        const fsDevices = settled[6].status === 'fulfilled' ? settled[6].value : [];
 
         setFarms(loadedFarms);
         if (loadedFarms[0]) setSelectedFarmId(loadedFarms[0].id);
@@ -497,13 +520,14 @@ export default function App() {
           .catch(() => {});
       } catch (err) {
         console.error('Error hydrating farmer workspace:', err);
+        setProfile((prev) => prev || fallbackProfile);
       } finally {
         setLoadingWorkspace(false);
       }
     });
 
     return () => unsub();
-  }, [isDemoSandbox, refreshWeather, setLanguage]);
+  }, [refreshWeather, setLanguage]);
 
   // Enter Clearly Labelled Demo Sandbox with isolated signed server session
   const enterDemoSandbox = () => {
