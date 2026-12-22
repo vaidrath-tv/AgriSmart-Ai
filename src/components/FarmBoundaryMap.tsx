@@ -1,14 +1,20 @@
+/// <reference types="google.maps" />
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import '@geoman-io/leaflet-geoman-free';
-import '@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css';
+import {
+  AdvancedMarker,
+  APIProvider,
+  Map as GoogleMap,
+  type MapMouseEvent,
+  Pin,
+  useMap,
+  useMapsLibrary,
+} from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  LocateFixed,
   Loader2,
+  LocateFixed,
   MapPin,
   Pentagon,
   Save,
@@ -20,17 +26,12 @@ import {
   buildBoundaryPayload,
   computeBoundaryMetrics,
   formatAcresAndGuntas,
-  LatLngPoint,
+  GUNTAS_PER_ACRE,
+  type LatLngPoint,
   parseBoundaryGeoJson,
+  SQM_PER_ACRE,
 } from '../lib/geoBoundary';
-import { FarmBoundarySavePayload, LanguageCode } from '../types';
-
-interface NominatimResult {
-  place_id: number;
-  display_name: string;
-  lat: string;
-  lon: string;
-}
+import type { FarmBoundarySavePayload, LanguageCode } from '../types';
 
 interface FarmBoundaryMapProps {
   language: LanguageCode;
@@ -43,37 +44,476 @@ interface FarmBoundaryMapProps {
   onBoundaryChange?: (payload: FarmBoundarySavePayload | null) => void;
 }
 
-const DEFAULT_INDIA_VIEW: [number, number] = [12.2958, 76.6394]; // Mysuru region fallback view (no boundary drawn)
-const ESRI_SATELLITE_URL =
-  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-const ESRI_ATTRIBUTION =
-  'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community';
+const DEFAULT_INDIA_CENTER = { lat: 12.2958, lng: 76.6394 }; // Mysuru region fallback view (no boundary drawn)
+const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
 
-const BOUNDARY_STYLE: L.PathOptions = {
-  color: '#dc2626',
-  weight: 3,
-  dashArray: '8, 6',
-  fillColor: '#ef4444',
-  fillOpacity: 0.18,
+function computeMetricsFromSqm(points: LatLngPoint[], sqm: number) {
+  const safeSqm = Number.isFinite(sqm) && sqm >= 0 ? sqm : 0;
+  const acres = safeSqm / SQM_PER_ACRE;
+  const totalGuntas = acres * GUNTAS_PER_ACRE;
+
+  let wholeAcres = Math.floor(acres);
+  let remainingGuntas = Math.round((acres - wholeAcres) * GUNTAS_PER_ACRE * 10) / 10;
+  if (remainingGuntas >= GUNTAS_PER_ACRE) {
+    wholeAcres += 1;
+    remainingGuntas = 0;
+  }
+
+  return {
+    sqm: safeSqm,
+    acres,
+    totalGuntas,
+    wholeAcres,
+    remainingGuntas,
+  };
+}
+
+function buildPayloadWithOptionalSqm(
+  points: LatLngPoint[],
+  sphericalSqm: number | null
+): FarmBoundarySavePayload | null {
+  const base = buildBoundaryPayload(points);
+  if (!base) return null;
+  if (sphericalSqm === null || !Number.isFinite(sphericalSqm) || sphericalSqm < 0) {
+    return base;
+  }
+  const metrics = computeMetricsFromSqm(points, sphericalSqm);
+  try {
+    const parsed = JSON.parse(base.boundaryGeoJson);
+    if (parsed && typeof parsed === 'object' && parsed.properties) {
+      parsed.properties.areaSqm = Number(metrics.sqm.toFixed(2));
+      parsed.properties.areaAcres = Number(metrics.acres.toFixed(4));
+      parsed.properties.areaGuntas = Number(metrics.totalGuntas.toFixed(2));
+    }
+    const updatedJson = JSON.stringify(parsed);
+    if (updatedJson.length > 16000) return base;
+    return {
+      ...base,
+      boundaryGeoJson: updatedJson,
+      boundaryAreaSqm: Number(metrics.sqm.toFixed(2)),
+      boundaryAreaAcres: Number(metrics.acres.toFixed(4)),
+      boundaryAreaGuntas: Number(metrics.totalGuntas.toFixed(2)),
+    };
+  } catch {
+    return base;
+  }
+}
+
+interface PlaceSearchBoxProps {
+  language: LanguageCode;
+  onPlaceSelected: (loc: LatLngPoint, label: string, viewport?: google.maps.LatLngBounds | null) => void;
+  onError: (msg: string) => void;
+}
+
+const PlaceSearchBox: React.FC<PlaceSearchBoxProps> = ({ language, onPlaceSelected, onError }) => {
+  const isKn = language === 'kn';
+  const map = useMap();
+  const placesLib = useMapsLibrary('places');
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const autocompleteRef = useRef<google.maps.places.PlaceAutocompleteElement | null>(null);
+  const onPlaceSelectedRef = useRef(onPlaceSelected);
+  const onErrorRef = useRef(onError);
+  onPlaceSelectedRef.current = onPlaceSelected;
+  onErrorRef.current = onError;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || !placesLib) return;
+
+    const PlaceAutocompleteCtor = placesLib.PlaceAutocompleteElement;
+    if (!PlaceAutocompleteCtor) {
+      onErrorRef.current(
+        isKn
+          ? 'ಸ್ಥಳ ಹುಡುಕಾಟ (Places API New) ಲೋಡ್ ಆಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು Google Maps ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.'
+          : 'Place search (Places API New) failed to load. Please check Google Maps API settings.'
+      );
+      return;
+    }
+
+    let autocomplete: google.maps.places.PlaceAutocompleteElement;
+    try {
+      // Do NOT restrict includedPrimaryTypes so villages, hamlets, temples, schools & landmarks appear
+      autocomplete = new PlaceAutocompleteCtor({
+        includedRegionCodes: ['in'],
+        requestedLanguage: isKn ? 'kn' : 'en',
+        requestedRegion: 'in',
+        placeholder: isKn
+          ? 'ಗ್ರಾಮ, ಹಳ್ಳಿ, ದೇವಾಲಯ, ಶಾಲೆ ಅಥವಾ ಪಟ್ಟಣ ಹುಡುಕಿ...'
+          : 'Search village, hamlet, temple, school, or landmark...',
+      });
+    } catch {
+      onErrorRef.current(
+        isKn
+          ? 'ಸ್ಥಳ ಹುಡುಕಾಟ ಪ್ರಾರಂಭಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'
+          : 'Could not initialize place autocomplete search.'
+      );
+      return;
+    }
+
+    autocomplete.style.width = '100%';
+    autocomplete.style.display = 'block';
+    autocomplete.style.colorScheme = 'light';
+    autocomplete.style.backgroundColor = '#ffffff';
+    autocomplete.style.borderRadius = '0.5rem';
+    autocomplete.style.minHeight = '44px';
+
+    const handleSelect = async (event: Event) => {
+      try {
+        const selectEvent = event as unknown as {
+          placePrediction?: {
+            toPlace: () => google.maps.places.Place;
+          };
+        };
+        const prediction = selectEvent.placePrediction;
+        if (!prediction) return;
+        const place = prediction.toPlace();
+        await place.fetchFields({
+          fields: ['location', 'viewport', 'displayName', 'formattedAddress'],
+        });
+
+        const location = place.location;
+        if (!location) {
+          onErrorRef.current(
+            isKn
+              ? 'ಆಯ್ಕೆಮಾಡಿದ ಸ್ಥಳದ ನಕ್ಷೆ ನಿರ್ದೇಶಾಂಕಗಳು ಸಿಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಸ್ಥಳವನ್ನು ಹುಡುಕಿ.'
+              : 'No coordinates were returned for that place. Please try a nearby village or landmark.'
+          );
+          return;
+        }
+
+        const lat = typeof location.lat === 'function' ? location.lat() : Number(location.lat);
+        const lng = typeof location.lng === 'function' ? location.lng() : Number(location.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+        const label = place.displayName || place.formattedAddress || '';
+        onPlaceSelectedRef.current({ lat, lng }, label, place.viewport || null);
+      } catch {
+        onErrorRef.current(
+          isKn
+            ? 'ಸ್ಥಳದ ವಿವರಗಳನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+            : 'Unable to fetch details for the selected place. Check your connection and try again.'
+        );
+      }
+    };
+
+    const handleGmpError = () => {
+      onErrorRef.current(
+        isKn
+          ? 'Google ಸ್ಥಳ ಹುಡುಕಾಟ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ.'
+          : 'Google place search encountered an error. Please try again.'
+      );
+    };
+
+    autocomplete.addEventListener('gmp-select', handleSelect);
+    autocomplete.addEventListener('gmp-error', handleGmpError);
+
+    host.innerHTML = '';
+    host.appendChild(autocomplete);
+    autocompleteRef.current = autocomplete;
+
+    return () => {
+      autocomplete.removeEventListener('gmp-select', handleSelect);
+      autocomplete.removeEventListener('gmp-error', handleGmpError);
+      if (host.contains(autocomplete)) {
+        host.removeChild(autocomplete);
+      }
+      autocompleteRef.current = null;
+    };
+  }, [placesLib, isKn]);
+
+  // Bias suggestions toward the current map view without restricting to it
+  useEffect(() => {
+    if (!map) return;
+
+    const syncBias = () => {
+      const ac = autocompleteRef.current;
+      const bounds = map.getBounds();
+      if (!ac || !bounds) return;
+      try {
+        ac.locationBias = bounds.toJSON();
+      } catch {
+        // Ignore transient bias update failures before map settles
+      }
+    };
+
+    syncBias();
+    const listener = map.addListener('idle', syncBias);
+    return () => {
+      listener.remove();
+    };
+  }, [map, placesLib]);
+
+  return (
+    <div className="relative flex-1 min-w-0">
+      <div
+        ref={hostRef}
+        className="w-full min-h-[44px] rounded-lg border border-[#CED9CC] bg-white focus-within:ring-2 focus-within:ring-[#1E5631]/30 focus-within:border-[#1E5631] overflow-visible"
+      />
+      {!placesLib && (
+        <div className="absolute inset-0 flex items-center gap-2 px-3 text-xs text-[#5E7064] bg-white rounded-lg border border-[#CED9CC] pointer-events-none">
+          <Search className="w-3.5 h-3.5 shrink-0" />
+          <span>{isKn ? 'ಸ್ಥಳ ಹುಡುಕಾಟ ಲೋಡ್ ಆಗುತ್ತಿದೆ...' : 'Loading place search...'}</span>
+        </div>
+      )}
+    </div>
+  );
 };
 
-function createPinIcon(color: string): L.DivIcon {
-  return L.divIcon({
-    className: 'agrismart-map-pin',
-    html: `<span style="display:block;width:16px;height:16px;border-radius:9999px;background:${color};border:3px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.45);"></span>`,
-    iconSize: [16, 16],
-    iconAnchor: [8, 8],
-  });
+interface BoundaryOverlayProps {
+  points: LatLngPoint[];
+  isDrawing: boolean;
+  onPointsEdited: (nextPoints: LatLngPoint[]) => void;
+  onSphericalArea: (sqm: number | null) => void;
+  fitToken: number;
+  containerEl: HTMLDivElement | null;
 }
 
-function extractPolygonLatLngs(layer: L.Polygon): LatLngPoint[] {
-  const raw = layer.getLatLngs();
-  const ring = Array.isArray(raw[0]) ? (raw[0] as L.LatLng[]) : (raw as L.LatLng[]);
-  if (!Array.isArray(ring)) return [];
-  return ring
-    .filter((ll) => ll && typeof ll.lat === 'number' && typeof ll.lng === 'number')
-    .map((ll) => ({ lat: ll.lat, lng: ll.lng }));
+const BoundaryOverlay: React.FC<BoundaryOverlayProps> = ({
+  points,
+  isDrawing,
+  onPointsEdited,
+  onSphericalArea,
+  fitToken,
+  containerEl,
+}) => {
+  const map = useMap();
+  const geometryLib = useMapsLibrary('geometry');
+  const polygonRef = useRef<google.maps.Polygon | null>(null);
+  const dottedOutlineRef = useRef<google.maps.Polyline | null>(null);
+  const pathListenersRef = useRef<google.maps.MapsEventListener[]>([]);
+  const isSyncingFromMapRef = useRef(false);
+  const lastFitTokenRef = useRef(-1);
+
+  const onPointsEditedRef = useRef(onPointsEdited);
+  const onSphericalAreaRef = useRef(onSphericalArea);
+  onPointsEditedRef.current = onPointsEdited;
+  onSphericalAreaRef.current = onSphericalArea;
+
+  const updateDottedLine = useCallback(
+    (pts: LatLngPoint[], closeLoop: boolean) => {
+      if (!map) return;
+      if (pts.length < 2) {
+        if (dottedOutlineRef.current) {
+          dottedOutlineRef.current.setMap(null);
+          dottedOutlineRef.current = null;
+        }
+        return;
+      }
+      const path = closeLoop && pts.length >= 3 ? [...pts, pts[0]] : pts;
+      const dottedIcon: google.maps.IconSequence = {
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          fillOpacity: 1,
+          fillColor: '#dc2626',
+          strokeColor: '#ffffff',
+          strokeWeight: 0.8,
+          scale: 2.8,
+        },
+        offset: '0',
+        repeat: '11px',
+      };
+
+      if (!dottedOutlineRef.current) {
+        dottedOutlineRef.current = new google.maps.Polyline({
+          map,
+          path,
+          strokeOpacity: 0,
+          icons: [dottedIcon],
+          clickable: false,
+          zIndex: 20,
+        });
+      } else {
+        dottedOutlineRef.current.setPath(path);
+        dottedOutlineRef.current.setOptions({ icons: [dottedIcon], map });
+      }
+    },
+    [map]
+  );
+
+  // Compute area using google.maps.geometry.spherical.computeArea whenever points or library change
+  useEffect(() => {
+    if (!geometryLib || points.length < 3) {
+      onSphericalAreaRef.current(null);
+      return;
+    }
+    try {
+      const latLngs = points.map((p) => new google.maps.LatLng(p.lat, p.lng));
+      const sqm = geometryLib.spherical.computeArea(latLngs);
+      onSphericalAreaRef.current(Number.isFinite(sqm) ? sqm : null);
+    } catch {
+      onSphericalAreaRef.current(null);
+    }
+  }, [geometryLib, points]);
+
+  // Manage editable polygon + dotted red outline overlay
+  useEffect(() => {
+    if (!map) return;
+
+    const clearPathListeners = () => {
+      pathListenersRef.current.forEach((l) => l.remove());
+      pathListenersRef.current = [];
+    };
+
+    if (points.length < 3) {
+      clearPathListeners();
+      if (polygonRef.current) {
+        polygonRef.current.setMap(null);
+        polygonRef.current = null;
+      }
+      updateDottedLine(points, false);
+      return;
+    }
+
+    // Create polygon once when transitioning to >= 3 corners
+    if (!polygonRef.current) {
+      const poly = new google.maps.Polygon({
+        map,
+        paths: points,
+        fillColor: '#ef4444',
+        fillOpacity: 0.18,
+        strokeColor: '#dc2626',
+        strokeOpacity: 0,
+        strokeWeight: 3,
+        editable: true,
+        draggable: false,
+        geodesic: true,
+        clickable: !isDrawing,
+        zIndex: 10,
+      });
+      polygonRef.current = poly;
+    } else {
+      polygonRef.current.setOptions({
+        map,
+        editable: true,
+        clickable: !isDrawing,
+      });
+      // Only push path from React state when change didn't originate from dragging a vertex
+      if (!isSyncingFromMapRef.current) {
+        polygonRef.current.setPaths(points);
+      }
+    }
+    isSyncingFromMapRef.current = false;
+    updateDottedLine(points, true);
+
+    clearPathListeners();
+    const path = polygonRef.current.getPath();
+    const readVertices = () => {
+      const next: LatLngPoint[] = [];
+      for (let i = 0; i < path.getLength(); i++) {
+        const ll = path.getAt(i);
+        next.push({ lat: ll.lat(), lng: ll.lng() });
+      }
+      isSyncingFromMapRef.current = true;
+      updateDottedLine(next, next.length >= 3);
+      onPointsEditedRef.current(next);
+    };
+
+    pathListenersRef.current = [
+      path.addListener('set_at', readVertices),
+      path.addListener('insert_at', readVertices),
+      path.addListener('remove_at', readVertices),
+    ];
+
+    if (fitToken !== lastFitTokenRef.current) {
+      lastFitTokenRef.current = fitToken;
+      const bounds = new google.maps.LatLngBounds();
+      points.forEach((p) => bounds.extend(p));
+      if (!bounds.isEmpty()) {
+        map.fitBounds(bounds, { top: 44, right: 44, bottom: 44, left: 44 });
+      }
+    }
+  }, [map, points, isDrawing, fitToken, updateDottedLine]);
+
+  // Ensure resize handling inside hidden tabs / modals / mobile rotations
+  useEffect(() => {
+    if (!map || !containerEl) return;
+
+    const triggerResize = () => {
+      google.maps.event.trigger(map, 'resize');
+      if (points.length >= 3 && polygonRef.current) {
+        const bounds = new google.maps.LatLngBounds();
+        points.forEach((p) => bounds.extend(p));
+        if (!bounds.isEmpty()) {
+          map.fitBounds(bounds, { top: 44, right: 44, bottom: 44, left: 44 });
+        }
+      }
+    };
+
+    const t = window.setTimeout(triggerResize, 250);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        google.maps.event.trigger(map, 'resize');
+      });
+      ro.observe(containerEl);
+    }
+
+    let io: IntersectionObserver | null = null;
+    let seenVisible = false;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          google.maps.event.trigger(map, 'resize');
+          if (!seenVisible) {
+            seenVisible = true;
+            triggerResize();
+          }
+        }
+      });
+      io.observe(containerEl);
+    }
+
+    return () => {
+      window.clearTimeout(t);
+      ro?.disconnect();
+      io?.disconnect();
+    };
+  }, [map, containerEl, points.length]);
+
+  useEffect(() => {
+    return () => {
+      pathListenersRef.current.forEach((l) => l.remove());
+      pathListenersRef.current = [];
+      if (polygonRef.current) {
+        polygonRef.current.setMap(null);
+        polygonRef.current = null;
+      }
+      if (dottedOutlineRef.current) {
+        dottedOutlineRef.current.setMap(null);
+        dottedOutlineRef.current = null;
+      }
+    };
+  }, []);
+
+  return null;
+};
+
+interface MapCameraControllerProps {
+  focusCommand: {
+    id: number;
+    center?: LatLngPoint;
+    zoom?: number;
+    viewport?: google.maps.LatLngBounds | null;
+  } | null;
 }
+
+const MapCameraController: React.FC<MapCameraControllerProps> = ({ focusCommand }) => {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!map || !focusCommand) return;
+    if (focusCommand.viewport && !focusCommand.viewport.isEmpty()) {
+      map.fitBounds(focusCommand.viewport);
+      return;
+    }
+    if (focusCommand.center) {
+      map.setCenter(focusCommand.center);
+      map.setZoom(focusCommand.zoom ?? 17);
+    }
+  }, [map, focusCommand]);
+
+  return null;
+};
 
 export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
   language,
@@ -86,356 +526,162 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
   onBoundaryChange,
 }) => {
   const isKn = language === 'kn';
-
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const polygonRef = useRef<L.Polygon | null>(null);
-  const userMarkerRef = useRef<L.Marker | null>(null);
-  const workingVerticesRef = useRef<LatLngPoint[]>([]);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const onBoundaryChangeRef = useRef(onBoundaryChange);
   onBoundaryChangeRef.current = onBoundaryChange;
 
   const [points, setPoints] = useState<LatLngPoint[]>(() =>
     parseBoundaryGeoJson(initialBoundaryGeoJson)
   );
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [drawingCount, setDrawingCount] = useState(0);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [searchResults, setSearchResults] = useState<NominatimResult[]>([]);
+  const [sphericalSqm, setSphericalSqm] = useState<number | null>(null);
+  const [isDrawing, setIsDrawing] = useState<boolean>(
+    () => parseBoundaryGeoJson(initialBoundaryGeoJson).length < 3
+  );
+  const [fitToken, setFitToken] = useState(1);
+  const [focusCommand, setFocusCommand] = useState<{
+    id: number;
+    center?: LatLngPoint;
+    zoom?: number;
+    viewport?: google.maps.LatLngBounds | null;
+  } | null>(null);
+  const [searchPin, setSearchPin] = useState<{ pos: LatLngPoint; label: string } | null>(null);
+  const [userPin, setUserPin] = useState<LatLngPoint | null>(null);
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [mapsLoadError, setMapsLoadError] = useState(false);
 
-  const metrics = useMemo(() => computeBoundaryMetrics(points), [points]);
+  // Listen for Google Maps auth / quota errors dispatched from main.tsx
+  useEffect(() => {
+    const onQuotaOrAuth = () => setMapsLoadError(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaOrAuth);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaOrAuth);
+  }, []);
+
+  // Re-sync when switching between saved farms
+  useEffect(() => {
+    const parsed = parseBoundaryGeoJson(initialBoundaryGeoJson);
+    setPoints(parsed);
+    setSphericalSqm(null);
+    setDirty(false);
+    setErrorMessage('');
+    setStatusMessage('');
+    setIsDrawing(parsed.length < 3);
+    if (parsed.length >= 3) {
+      setFitToken((t) => t + 1);
+    } else if (
+      initialCenter &&
+      Number.isFinite(initialCenter.lat) &&
+      Number.isFinite(initialCenter.lng)
+    ) {
+      setFocusCommand({
+        id: Date.now(),
+        center: { lat: initialCenter.lat, lng: initialCenter.lng },
+        zoom: 16,
+      });
+    }
+  }, [initialBoundaryGeoJson, initialCenter?.lat, initialCenter?.lng]);
+
+  const defaultCenter = useMemo<LatLngPoint>(() => {
+    if (points.length >= 1) return points[0];
+    if (initialCenter && Number.isFinite(initialCenter.lat) && Number.isFinite(initialCenter.lng)) {
+      return { lat: initialCenter.lat, lng: initialCenter.lng };
+    }
+    return DEFAULT_INDIA_CENTER;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const defaultZoom = points.length >= 3 ? 17 : initialCenter ? 15 : 12;
+
+  const fallbackMetrics = useMemo(() => computeBoundaryMetrics(points), [points]);
+  const metrics = useMemo(() => {
+    if (points.length < 3) return null;
+    if (sphericalSqm !== null) {
+      return computeMetricsFromSqm(points, sphericalSqm);
+    }
+    return fallbackMetrics;
+  }, [points, sphericalSqm, fallbackMetrics]);
+
   const areaText = useMemo(
     () => (metrics ? formatAcresAndGuntas(language, metrics) : null),
     [language, metrics]
   );
 
-  const emitChange = useCallback((nextPoints: LatLngPoint[], markDirty: boolean) => {
-    setPoints(nextPoints);
-    if (markDirty) setDirty(true);
-    const payload = nextPoints.length >= 3 ? buildBoundaryPayload(nextPoints) : null;
-    onBoundaryChangeRef.current?.(payload);
-  }, []);
+  const emitChange = useCallback(
+    (nextPoints: LatLngPoint[], markDirty: boolean, sqmOverride?: number | null) => {
+      setPoints(nextPoints);
+      if (markDirty) setDirty(true);
+      const payload =
+        nextPoints.length >= 3
+          ? buildPayloadWithOptionalSqm(
+              nextPoints,
+              sqmOverride !== undefined ? sqmOverride : sphericalSqm
+            )
+          : null;
+      onBoundaryChangeRef.current?.(payload);
+    },
+    [sphericalSqm]
+  );
 
-  const attachPolygonListeners = useCallback(
-    (poly: L.Polygon) => {
-      const syncFromLayer = () => {
-        const nextPts = extractPolygonLatLngs(poly);
-        emitChange(nextPts, true);
-        setErrorMessage('');
-      };
+  const handleSphericalArea = useCallback(
+    (sqm: number | null) => {
+      setSphericalSqm(sqm);
+      if (points.length >= 3 && sqm !== null) {
+        const payload = buildPayloadWithOptionalSqm(points, sqm);
+        onBoundaryChangeRef.current?.(payload);
+      }
+    },
+    [points]
+  );
 
-      const pmPoly = poly as unknown as {
-        pm?: {
-          enable: (opts?: Record<string, unknown>) => void;
-          disable: () => void;
-        };
-      };
+  const handleMapClick = useCallback(
+    (event: MapMouseEvent) => {
+      if (!isDrawing) return;
+      const latLng = event.detail.latLng;
+      if (!latLng) return;
+      const nextPt: LatLngPoint = { lat: latLng.lat, lng: latLng.lng };
+      const nextPoints = [...points, nextPt];
+      setErrorMessage('');
+      emitChange(nextPoints, true, null);
+      if (nextPoints.length < 3) {
+        setStatusMessage(
+          isKn
+            ? `${nextPoints.length} ಮೂಲೆ ಗುರುತಿಸಲಾಗಿದೆ. ಕನಿಷ್ಠ 3 ಮೂಲೆಗಳನ್ನು ಒತ್ತಿರಿ.`
+            : `${nextPoints.length} ${nextPoints.length === 1 ? 'corner' : 'corners'} placed. Tap at least ${3 - nextPoints.length} more.`
+        );
+      } else {
+        setStatusMessage(
+          isKn
+            ? 'ಮೂಲೆಗಳನ್ನು ಸರಿಪಡಿಸಲು ಚುಕ್ಕೆಗಳನ್ನು ಎಳೆಯಿರಿ, ಇನ್ನಷ್ಟು ಮೂಲೆಗಳನ್ನು ಸೇರಿಸಿ ಅಥವಾ "ನನ್ನ ಹೊಲ ಉಳಿಸಿ" ಒತ್ತಿರಿ.'
+            : 'Drag any white corner handle to fine-tune, tap to add more corners, or press "Save my farm".'
+        );
+      }
+    },
+    [isDrawing, points, emitChange, isKn]
+  );
 
-      pmPoly.pm?.enable({
-        allowSelfIntersection: false,
-        preventMarkerRemoval: false,
-        snappable: true,
-        snapDistance: 12,
-      });
-
-      poly.on('pm:edit', syncFromLayer);
-      poly.on('pm:markerdrag', syncFromLayer);
-      poly.on('pm:markerdragend', syncFromLayer);
-      poly.on('pm:vertexadded', syncFromLayer);
-      poly.on('pm:vertexremoved', syncFromLayer);
-      poly.on('pm:dragend', syncFromLayer);
+  const handlePointsEdited = useCallback(
+    (nextPoints: LatLngPoint[]) => {
+      setErrorMessage('');
+      emitChange(nextPoints, true, null);
     },
     [emitChange]
   );
 
-  const renderSavedPolygon = useCallback(
-    (map: L.Map, pts: LatLngPoint[], fit: boolean) => {
-      if (polygonRef.current) {
-        map.removeLayer(polygonRef.current);
-        polygonRef.current = null;
-      }
-      if (pts.length < 3) return;
-
-      const latlngs = pts.map((p) => [p.lat, p.lng] as [number, number]);
-      const poly = L.polygon(latlngs, BOUNDARY_STYLE).addTo(map);
-      polygonRef.current = poly;
-      attachPolygonListeners(poly);
-
-      if (fit) {
-        const bounds = poly.getBounds();
-        if (bounds.isValid()) {
-          map.fitBounds(bounds, { padding: [40, 40], maxZoom: 19 });
-        }
-      }
-    },
-    [attachPolygonListeners]
-  );
-
-  const startDrawMode = useCallback(() => {
-    const map = mapRef.current as unknown as {
-      pm?: {
-        enableDraw: (shape: string, opts?: Record<string, unknown>) => void;
-        disableDraw: () => void;
-      };
-    } | null;
-    if (!map?.pm) return;
-
+  const handleStartMarkLand = () => {
     setErrorMessage('');
+    setIsDrawing(true);
     setStatusMessage(
       isKn
-        ? 'ನಿಮ್ಮ ಹೊಲದ ಪ್ರತಿ ಮೂಲೆಯನ್ನು ನಕ್ಷೆಯ ಮೇಲೆ ಒತ್ತಿರಿ. ಮುಗಿಸಲು ಮೊದಲ ಚುಕ್ಕೆಯನ್ನು ಅಥವಾ "ಗಡಿ ಪೂರ್ಣಗೊಳಿಸಿ" ಬಟನ್ ಒತ್ತಿರಿ.'
-        : 'Tap each corner of your field on the map. Tap the first dot or press "Finish boundary" when done.'
+        ? 'ನಿಮ್ಮ ಹೊಲದ ಪ್ರತಿ ಮೂಲೆಯನ್ನು ನಕ್ಷೆಯ ಮೇಲೆ ಒತ್ತಿರಿ (ಕನಿಷ್ಠ 3).'
+        : 'Tap each corner of your field on the satellite map (minimum 3 corners).'
     );
-    workingVerticesRef.current = [];
-    setDrawingCount(0);
-    setIsDrawing(true);
-
-    map.pm.enableDraw('Polygon', {
-      snappable: true,
-      snapDistance: 15,
-      allowSelfIntersection: false,
-      finishOn: null,
-      templineStyle: { color: '#dc2626', weight: 3, dashArray: '8, 6' },
-      hintlineStyle: { color: '#dc2626', weight: 2, dashArray: '5, 5' },
-      pathOptions: BOUNDARY_STYLE,
-    });
-  }, [isKn]);
-
-  const stopDrawMode = useCallback(() => {
-    const map = mapRef.current as unknown as {
-      pm?: { disableDraw: () => void };
-    } | null;
-    map?.pm?.disableDraw();
-    setIsDrawing(false);
-    setDrawingCount(0);
-    workingVerticesRef.current = [];
-  }, []);
-
-  // Initialize Leaflet + Geoman map once
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || mapRef.current) return;
-
-    const initialPts = parseBoundaryGeoJson(initialBoundaryGeoJson);
-    const centerLatLng: [number, number] =
-      initialCenter && Number.isFinite(initialCenter.lat) && Number.isFinite(initialCenter.lng)
-        ? [initialCenter.lat, initialCenter.lng]
-        : DEFAULT_INDIA_VIEW;
-    const startZoom = initialPts.length >= 3 ? 17 : initialCenter ? 15 : 12;
-
-    const map = L.map(el, {
-      center: centerLatLng,
-      zoom: startZoom,
-      zoomControl: true,
-      attributionControl: true,
-      maxZoom: 21,
-      minZoom: 4,
-    });
-
-    L.tileLayer(ESRI_SATELLITE_URL, {
-      attribution: ESRI_ATTRIBUTION,
-      maxNativeZoom: 18,
-      maxZoom: 21,
-      crossOrigin: true,
-    }).addTo(map);
-
-    const pmMap = map as unknown as {
-      pm?: {
-        addControls: (opts: Record<string, unknown>) => void;
-        setGlobalOptions: (opts: Record<string, unknown>) => void;
-        disableDraw: () => void;
-      };
-    };
-
-    // Keep Geoman headless — farmer-friendly large buttons drive every action
-    pmMap.pm?.setGlobalOptions({
-      pathOptions: BOUNDARY_STYLE,
-      allowSelfIntersection: false,
-    });
-
-    map.on('pm:drawstart', (e: any) => {
-      setIsDrawing(true);
-      workingVerticesRef.current = [];
-      setDrawingCount(0);
-      const workingLayer = e?.workingLayer;
-      if (workingLayer && typeof workingLayer.on === 'function') {
-        const updateDraft = () => {
-          const raw = workingLayer.getLatLngs?.() || [];
-          const flat = Array.isArray(raw[0]) ? raw[0] : raw;
-          const pts: LatLngPoint[] = Array.isArray(flat)
-            ? flat
-                .filter((ll: any) => ll && typeof ll.lat === 'number' && typeof ll.lng === 'number')
-                .map((ll: L.LatLng) => ({ lat: ll.lat, lng: ll.lng }))
-            : [];
-          workingVerticesRef.current = pts;
-          setDrawingCount(pts.length);
-          if (pts.length >= 3) {
-            setPoints(pts);
-            onBoundaryChangeRef.current?.(buildBoundaryPayload(pts));
-          } else {
-            setPoints(pts);
-            onBoundaryChangeRef.current?.(null);
-          }
-        };
-        workingLayer.on('pm:vertexadded', updateDraft);
-        workingLayer.on('pm:vertexremoved', updateDraft);
-      }
-    });
-
-    map.on('pm:drawend', () => {
-      setIsDrawing(false);
-    });
-
-    map.on('pm:create', (e: any) => {
-      const createdLayer = e?.layer as L.Polygon | undefined;
-      if (!createdLayer) return;
-
-      // Keep only one boundary per farm
-      if (polygonRef.current && polygonRef.current !== createdLayer) {
-        map.removeLayer(polygonRef.current);
-      }
-
-      createdLayer.setStyle(BOUNDARY_STYLE);
-      polygonRef.current = createdLayer;
-      pmMap.pm?.disableDraw();
-      setIsDrawing(false);
-      setDrawingCount(0);
-      workingVerticesRef.current = [];
-
-      const nextPts = extractPolygonLatLngs(createdLayer);
-      if (nextPts.length < 3) {
-        map.removeLayer(createdLayer);
-        polygonRef.current = null;
-        emitChange([], true);
-        setErrorMessage(
-          isKn
-            ? 'ಗಡಿ ರಚಿಸಲು ಕನಿಷ್ಠ 3 ಮೂಲೆಗಳನ್ನು ಗುರುತಿಸಿ.'
-            : 'Please mark at least 3 corners of your field to form a boundary.'
-        );
-        return;
-      }
-
-      attachPolygonListeners(createdLayer);
-      emitChange(nextPts, true);
-      setErrorMessage('');
-      setStatusMessage(
-        isKn
-          ? 'ಗಡಿ ಪೂರ್ಣಗೊಂಡಿದೆ. ಸರಿಪಡಿಸಲು ಯಾವುದೇ ಮೂಲೆಯನ್ನು ಎಳೆಯಿರಿ ಅಥವಾ "ನನ್ನ ಹೊಲ ಉಳಿಸಿ" ಒತ್ತಿರಿ.'
-          : 'Boundary ready. Drag any corner to adjust, or press "Save my farm".'
-      );
-    });
-
-    mapRef.current = map;
-
-    if (initialPts.length >= 3) {
-      renderSavedPolygon(map, initialPts, true);
-    }
-
-    // Handle rendering inside hidden tabs, accordions, or modals & mobile orientation changes
-    const refreshSize = () => {
-      if (!mapRef.current) return;
-      mapRef.current.invalidateSize({ animate: false });
-      if (polygonRef.current && polygonRef.current.getBounds().isValid()) {
-        mapRef.current.fitBounds(polygonRef.current.getBounds(), {
-          padding: [40, 40],
-          maxZoom: 19,
-        });
-      }
-    };
-
-    const t1 = window.setTimeout(() => map.invalidateSize({ animate: false }), 150);
-    const t2 = window.setTimeout(refreshSize, 400);
-
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
-        map.invalidateSize({ animate: false });
-      });
-      resizeObserver.observe(el);
-    }
-
-    let intersectionObserver: IntersectionObserver | null = null;
-    let hasBecomeVisible = false;
-    if (typeof IntersectionObserver !== 'undefined') {
-      intersectionObserver = new IntersectionObserver((entries) => {
-        const visible = entries.some((entry) => entry.isIntersecting);
-        if (visible) {
-          map.invalidateSize({ animate: false });
-          if (!hasBecomeVisible) {
-            hasBecomeVisible = true;
-            if (polygonRef.current && polygonRef.current.getBounds().isValid()) {
-              map.fitBounds(polygonRef.current.getBounds(), {
-                padding: [40, 40],
-                maxZoom: 19,
-              });
-            }
-          }
-        }
-      });
-      intersectionObserver.observe(el);
-    }
-
-    return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      resizeObserver?.disconnect();
-      intersectionObserver?.disconnect();
-      map.remove();
-      mapRef.current = null;
-      polygonRef.current = null;
-      userMarkerRef.current = null;
-    };
-    // Intentionally initialize map once; updates handled by effect below
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Re-sync when switching between saved farms
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    stopDrawMode();
-    const parsed = parseBoundaryGeoJson(initialBoundaryGeoJson);
-    setPoints(parsed);
-    setDirty(false);
-    setErrorMessage('');
-    setStatusMessage('');
-
-    if (parsed.length >= 3) {
-      renderSavedPolygon(map, parsed, true);
-    } else {
-      if (polygonRef.current) {
-        map.removeLayer(polygonRef.current);
-        polygonRef.current = null;
-      }
-      if (
-        initialCenter &&
-        Number.isFinite(initialCenter.lat) &&
-        Number.isFinite(initialCenter.lng)
-      ) {
-        map.setView([initialCenter.lat, initialCenter.lng], 15);
-      }
-    }
-  }, [initialBoundaryGeoJson, initialCenter?.lat, initialCenter?.lng, renderSavedPolygon, stopDrawMode]);
+  };
 
   const handleFinishDrawing = () => {
-    const map = mapRef.current as unknown as {
-      pm?: {
-        Draw?: {
-          Polygon?: {
-            _finishShape?: () => void;
-          };
-        };
-      };
-    } | null;
-
-    if (workingVerticesRef.current.length < 3) {
+    if (points.length < 3) {
       setErrorMessage(
         isKn
           ? 'ಗಡಿ ಪೂರ್ಣಗೊಳಿಸಲು ಕನಿಷ್ಠ 3 ಮೂಲೆಗಳನ್ನು ಗುರುತಿಸಿ.'
@@ -443,87 +689,39 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
       );
       return;
     }
-
+    setIsDrawing(false);
     setErrorMessage('');
-    if (map?.pm?.Draw?.Polygon?._finishShape) {
-      map.pm.Draw.Polygon._finishShape();
-    } else {
-      // Fallback if Geoman internal method changes
-      const pts = [...workingVerticesRef.current];
-      stopDrawMode();
-      if (mapRef.current && pts.length >= 3) {
-        renderSavedPolygon(mapRef.current, pts, false);
-        emitChange(pts, true);
-      }
-    }
+    setStatusMessage(
+      isKn
+        ? 'ಗಡಿ ಸಿದ್ಧವಾಗಿದೆ. ಸರಿಪಡಿಸಲು ಯಾವುದೇ ಮೂಲೆಯನ್ನು ಎಳೆಯಿರಿ ಅಥವಾ "ನನ್ನ ಹೊಲ ಉಳಿಸಿ" ಒತ್ತಿರಿ.'
+        : 'Boundary ready. Drag any corner to adjust, or press "Save my farm".'
+    );
   };
 
   const handleUndo = () => {
     setErrorMessage('');
-    const map = mapRef.current as unknown as {
-      pm?: {
-        Draw?: {
-          Polygon?: {
-            _removeLastVertex?: () => void;
-          };
-        };
-      };
-    } | null;
-
-    if (isDrawing) {
-      if (workingVerticesRef.current.length === 0) {
-        setStatusMessage(
-          isKn ? 'ತೆಗೆಯಲು ಯಾವುದೇ ಮೂಲೆ ಇಲ್ಲ.' : 'No corner points to undo yet.'
-        );
-        return;
-      }
-      if (map?.pm?.Draw?.Polygon?._removeLastVertex) {
-        map.pm.Draw.Polygon._removeLastVertex();
-        setStatusMessage(
-          isKn ? 'ಕೊನೆಯ ಮೂಲೆಯನ್ನು ತೆಗೆಯಲಾಗಿದೆ.' : 'Removed the last corner point.'
-        );
-      }
-      return;
-    }
-
     if (points.length === 0) return;
-
-    if (points.length <= 3) {
-      setErrorMessage(
-        isKn
-          ? 'ಗಡಿಗೆ ಕನಿಷ್ಠ 3 ಮೂಲೆಗಳು ಬೇಕಾಗುತ್ತವೆ. ಹೊಸದಾಗಿ ಬರೆಯಲು "ಅಳಿಸಿ ಮತ್ತು ಮತ್ತೆ ಬರೆಯಿರಿ" ಒತ್ತಿರಿ.'
-          : 'A farm boundary needs at least 3 corners. Press "Clear & redraw" to start over.'
-      );
-      return;
+    const nextPoints = points.slice(0, -1);
+    emitChange(nextPoints, true, null);
+    if (nextPoints.length < 3) {
+      setSphericalSqm(null);
+      setIsDrawing(true);
     }
-
-    const nextPts = points.slice(0, -1);
-    if (mapRef.current) {
-      renderSavedPolygon(mapRef.current, nextPts, false);
-    }
-    emitChange(nextPts, true);
     setStatusMessage(
       isKn ? 'ಕೊನೆಯ ಮೂಲೆಯನ್ನು ತೆಗೆಯಲಾಗಿದೆ.' : 'Removed the last corner point.'
     );
   };
 
   const handleClear = () => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    stopDrawMode();
-    if (polygonRef.current) {
-      map.removeLayer(polygonRef.current);
-      polygonRef.current = null;
-    }
-    emitChange([], true);
     setErrorMessage('');
+    setSphericalSqm(null);
+    emitChange([], true, null);
+    setIsDrawing(true);
     setStatusMessage(
       isKn
-        ? 'ಹಳೆಯ ಗಡಿಯನ್ನು ಅಳಿಸಲಾಗಿದೆ. ಹೊಸ ಗಡಿ ಗುರುತಿಸಲು ನಕ್ಷೆಯನ್ನು ಒತ್ತಿರಿ.'
-        : 'Boundary cleared. Tap the map to draw a new boundary.'
+        ? 'ಹಳೆಯ ಗಡಿಯನ್ನು ಅಳಿಸಲಾಗಿದೆ. ಹೊಸ ಗಡಿ ಗುರುತಿಸಲು ಹೊಲದ ಮೂಲೆಗಳನ್ನು ಒತ್ತಿರಿ.'
+        : 'Boundary cleared. Tap each corner of your field to redraw.'
     );
-    startDrawMode();
   };
 
   const handleUseMyLocation = () => {
@@ -533,8 +731,8 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
     if (!navigator.geolocation) {
       setErrorMessage(
         isKn
-          ? 'ಈ ಫೋನ್/ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಸ್ಥಳ (GPS) ಸೌಲಭ್ಯ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಗ್ರಾಮದ ಹೆಸರಿನಿಂದ ಹುಡುಕಿ.'
-          : 'Location (GPS) is not supported on this browser. Please search your village name instead.'
+          ? 'ಈ ಫೋನ್/ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಸ್ಥಳ (GPS) ಸೌಲಭ್ಯ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೇಲಿನ ಪೆಟ್ಟಿಗೆಯಲ್ಲಿ ಗ್ರಾಮವನ್ನು ಹುಡುಕಿ.'
+          : 'Location (GPS) is not supported on this browser. Please search your village or landmark above.'
       );
       return;
     }
@@ -543,25 +741,16 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setLocating(false);
-        const { latitude, longitude } = pos.coords;
-        const map = mapRef.current;
-        if (!map) return;
-
-        if (userMarkerRef.current) {
-          map.removeLayer(userMarkerRef.current);
-        }
-        userMarkerRef.current = L.marker([latitude, longitude], {
-          icon: createPinIcon('#2563eb'),
-        })
-          .addTo(map)
-          .bindPopup(isKn ? 'ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಸ್ಥಳ' : 'Your current location')
-          .openPopup();
-
-        map.setView([latitude, longitude], 18);
+        const loc: LatLngPoint = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        };
+        setUserPin(loc);
+        setFocusCommand({ id: Date.now(), center: loc, zoom: 18 });
         setStatusMessage(
           isKn
             ? 'ನಿಮ್ಮ ಸ್ಥಳಕ್ಕೆ ನಕ್ಷೆಯನ್ನು ತಂದಿದ್ದೇವೆ. ಈಗ ನಿಮ್ಮ ಹೊಲದ ಮೂಲೆಗಳನ್ನು ಒತ್ತಿರಿ.'
-            : 'Centered on your location. Tap your field corners to mark the boundary.'
+            : 'Centered on your location. Tap each corner of your field to mark the boundary.'
         );
       },
       (err) => {
@@ -570,7 +759,7 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
           setErrorMessage(
             isKn
               ? 'ಸ್ಥಳದ ಅನುಮತಿಯನ್ನು ನಿರಾಕರಿಸಲಾಗಿದೆ. ಬ್ರೌಸರ್ ಸೆಟ್ಟಿಂಗ್‌ಗಳಲ್ಲಿ Location ಅನುಮತಿ ನೀಡಿ ಅಥವಾ ಮೇಲಿನ ಹುಡುಕಾಟ ಪೆಟ್ಟಿಗೆಯಲ್ಲಿ ನಿಮ್ಮ ಗ್ರಾಮವನ್ನು ಹುಡುಕಿ.'
-              : 'Location permission was denied. Please allow location access in your browser settings or search your village/town above.'
+              : 'Location permission was denied. Please allow location access in your browser settings or search your village/landmark above.'
           );
         } else if (err.code === err.TIMEOUT) {
           setErrorMessage(
@@ -581,8 +770,8 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
         } else {
           setErrorMessage(
             isKn
-              ? 'ನಿಮ್ಮ ಸ್ಥಳವನ್ನು ಕಂಡುಹಿಡಿಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಗ್ರಾಮ ಅಥವಾ ತಾಲ್ಲೂಕು ಹೆಸರನ್ನು ಹುಡುಕಿ.'
-              : 'Unable to determine your location right now. Please search your village or town name.'
+              ? 'ನಿಮ್ಮ ಸ್ಥಳವನ್ನು ಕಂಡುಹಿಡಿಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಗ್ರಾಮ, ದೇವಾಲಯ ಅಥವಾ ಶಾಲೆಯ ಹೆಸರನ್ನು ಹುಡುಕಿ.'
+              : 'Unable to determine your location right now. Please search a village, temple, or landmark.'
           );
         }
       },
@@ -590,93 +779,23 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
     );
   };
 
-  const handleVillageSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchQuery.trim();
-    setErrorMessage('');
-    setStatusMessage('');
-    setSearchResults([]);
-
-    if (!q) {
-      setErrorMessage(
-        isKn
-          ? 'ದಯವಿಟ್ಟು ಗ್ರಾಮ ಅಥವಾ ಊರಿನ ಹೆಸರನ್ನು ನಮೂದಿಸಿ.'
-          : 'Please enter a village, town, or taluk name to search.'
-      );
-      return;
-    }
-
-    setSearching(true);
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 12000);
-
-    try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=in&q=${encodeURIComponent(q)}`;
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-      if (!res.ok) {
-        throw new Error('Search service unavailable');
-      }
-      const data = (await res.json()) as NominatimResult[];
-      if (!Array.isArray(data) || data.length === 0) {
-        setErrorMessage(
-          isKn
-            ? `"${q}" ಹೆಸರಿನ ಗ್ರಾಮ ಅಥವಾ ಊರು ಭಾರತದಲ್ಲಿ ಸಿಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಪಟ್ಟಣ ಅಥವಾ ತಾಲ್ಲೂಕು ಹೆಸರಿನೊಂದಿಗೆ ಪ್ರಯತ್ನಿಸಿ.`
-            : `No village or town found in India for "${q}". Try adding your taluk or district name (e.g., Nanjangud, Karnataka).`
-        );
-        return;
-      }
-
-      if (data.length === 1) {
-        focusSearchResult(data[0]);
+  const handlePlaceSelected = useCallback(
+    (loc: LatLngPoint, label: string, viewport?: google.maps.LatLngBounds | null) => {
+      setErrorMessage('');
+      setSearchPin({ pos: loc, label });
+      if (viewport && !viewport.isEmpty()) {
+        setFocusCommand({ id: Date.now(), viewport });
       } else {
-        setSearchResults(data);
-        setStatusMessage(
-          isKn
-            ? 'ಕೆಳಗಿನ ಪಟ್ಟಿಯಿಂದ ನಿಮ್ಮ ಗ್ರಾಮವನ್ನು ಆಯ್ಕೆಮಾಡಿ.'
-            : 'Select your village or town from the list below.'
-        );
+        setFocusCommand({ id: Date.now(), center: loc, zoom: 17 });
       }
-    } catch {
-      setErrorMessage(
+      setStatusMessage(
         isKn
-          ? 'ಹುಡುಕಾಟ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
-          : 'Village search is temporarily unavailable. Check your internet connection and try again.'
+          ? `${label ? `${label} — ` : ''}ನಕ್ಷೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿದ ಸ್ಥಳಕ್ಕೆ ತಂದಿದ್ದೇವೆ. ಹೊಲದ ಮೂಲೆಗಳನ್ನು ಒತ್ತಿರಿ.`
+          : `${label ? `${label} — ` : ''}Map moved to selected place. Zoom in if needed and tap your field corners.`
       );
-    } finally {
-      window.clearTimeout(timer);
-      setSearching(false);
-    }
-  };
-
-  const focusSearchResult = (item: NominatimResult) => {
-    const lat = Number(item.lat);
-    const lon = Number(item.lon);
-    const map = mapRef.current;
-    if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
-
-    setSearchResults([]);
-    if (userMarkerRef.current) {
-      map.removeLayer(userMarkerRef.current);
-    }
-    userMarkerRef.current = L.marker([lat, lon], {
-      icon: createPinIcon('#1E5631'),
-    })
-      .addTo(map)
-      .bindPopup(item.display_name)
-      .openPopup();
-
-    map.setView([lat, lon], 15);
-    setStatusMessage(
-      isKn
-        ? 'ನಕ್ಷೆಯನ್ನು ನಿಮ್ಮ ಊರಿಗೆ ತಂದಿದ್ದೇವೆ. ಜೂಮ್ ಮಾಡಿ "ಭೂಮಿ ಗುರುತಿಸಿ" ಒತ್ತಿರಿ.'
-        : 'Moved map to your village. Zoom in to your field and tap "Mark my land".'
-    );
-  };
+    },
+    [isKn]
+  );
 
   const handleSave = async () => {
     setErrorMessage('');
@@ -691,7 +810,7 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
       return;
     }
 
-    const payload = buildBoundaryPayload(points);
+    const payload = buildPayloadWithOptionalSqm(points, sphericalSqm);
     if (!payload) {
       setErrorMessage(
         isKn
@@ -717,14 +836,16 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
     try {
       await onSaveBoundary(payload);
       setDirty(false);
+      setIsDrawing(false);
       setStatusMessage(
         isKn
           ? 'ನಿಮ್ಮ ಹೊಲದ ಗಡಿಯನ್ನು ಯಶಸ್ವಿಯಾಗಿ ಉಳಿಸಲಾಗಿದೆ!'
           : 'Your farm boundary has been saved!'
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
       setErrorMessage(
-        err?.message ||
+        msg ||
           (isKn ? 'ಹೊಲದ ಗಡಿಯನ್ನು ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.' : 'Failed to save your farm boundary.')
       );
     } finally {
@@ -732,245 +853,294 @@ export const FarmBoundaryMap: React.FC<FarmBoundaryMapProps> = ({
     }
   };
 
-  const cornerCount = isDrawing ? drawingCount : points.length;
+  // Clear error state if API key is missing or Google Maps failed to load
+  if (!MAPS_API_KEY || mapsLoadError) {
+    return (
+      <div className="p-5 rounded-xl bg-red-50 border border-red-200 text-red-950 space-y-2.5">
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold">
+              {!MAPS_API_KEY
+                ? isKn
+                  ? 'Google Maps API ಕೀ ಲಭ್ಯವಿಲ್ಲ'
+                  : 'Google Maps API key is missing'
+                : isKn
+                  ? 'Google Maps ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ'
+                  : 'Google Maps failed to load'}
+            </h3>
+            <p className="text-xs leading-relaxed text-red-900">
+              {!MAPS_API_KEY
+                ? isKn
+                  ? 'ದಯವಿಟ್ಟು Vercel ಪರಿಸರ ವೇರಿಯೇಬಲ್‌ಗಳಲ್ಲಿ VITE_GOOGLE_MAPS_API_KEY ಅನ್ನು ಸೇರಿಸಿ ಮತ್ತು Maps JavaScript API ಹಾಗೂ Places API (New) ಸಕ್ರಿಯಗೊಳಿಸಿ.'
+                  : 'Please set the environment variable VITE_GOOGLE_MAPS_API_KEY (and enable Maps JavaScript API + Places API (New) in Google Cloud), then redeploy.'
+                : isKn
+                  ? 'API ಕೀ ಮಿತಿ ಮೀರಿದೆ, ತಪ್ಪಾಗಿದೆ ಅಥವಾ Maps JavaScript API / Places API (New) ಸಕ್ರಿಯವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ Google Cloud ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.'
+                  : 'The Google Maps API key may be invalid, over quota, or missing Maps JavaScript API / Places API (New) access. Please check your Google Cloud Console configuration and billing.'}
+            </p>
+          </div>
+        </div>
+        {areaText && metrics && (
+          <div className="pt-2 border-t border-red-200/80 text-xs text-red-900">
+            {isKn ? 'ಉಳಿಸಿದ ಹೊಲದ ವಿಸ್ತೀರ್ಣ: ' : 'Saved farm area still preserved: '}
+            <span className="font-semibold">{areaText.primary}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-4">
-      {/* Search + Use My Location */}
-      <div className="flex flex-col sm:flex-row gap-2.5">
-        <div className="flex-1 flex gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#5E7064] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleVillageSearch(e);
-                }
-              }}
-              placeholder={
-                isKn
-                  ? 'ಗ್ರಾಮ / ಪಟ್ಟಣ ಹುಡುಕಿ (ಉದಾ: ನಂಜನಗೂಡು)'
-                  : 'Search village / town (e.g., Nanjangud, Mysuru)'
-              }
-              className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 rounded-lg border border-[#CED9CC] bg-white text-sm text-[#142019] focus:outline-none focus:ring-2 focus:ring-[#1E5631]/30 focus:border-[#1E5631]"
+    <APIProvider
+      apiKey={MAPS_API_KEY}
+      region="IN"
+      language={isKn ? 'kn' : 'en'}
+      libraries={['places', 'geometry']}
+      onError={() => setMapsLoadError(true)}
+    >
+      <div className="space-y-4">
+        {/* Search (Places API New PlaceAutocompleteElement) + Use My Location */}
+        <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+          <PlaceSearchBox
+            language={language}
+            onPlaceSelected={handlePlaceSelected}
+            onError={setErrorMessage}
+          />
+
+          <button
+            type="button"
+            onClick={handleUseMyLocation}
+            disabled={locating}
+            className="min-h-[44px] px-4 py-2.5 rounded-lg border border-[#1E5631] bg-[#EEF6F0] text-[#143D22] text-sm font-medium hover:bg-[#dfeee2] disabled:opacity-60 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {locating ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <LocateFixed className="w-4 h-4" />
+            )}
+            <span>{isKn ? 'ನನ್ನ ಸ್ಥಳ ಬಳಸಿ' : 'Use my location'}</span>
+          </button>
+        </div>
+
+        {/* Google Maps Hybrid Satellite View */}
+        <div
+          ref={mapContainerRef}
+          className={`relative w-full ${heightClassName} rounded-xl overflow-hidden border border-[#CED9CC] bg-[#E8EDE7]`}
+        >
+          <GoogleMap
+            defaultCenter={defaultCenter}
+            defaultZoom={defaultZoom}
+            mapTypeId="hybrid"
+            mapId="DEMO_MAP_ID"
+            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+            gestureHandling="greedy"
+            streetViewControl={false}
+            fullscreenControl={true}
+            mapTypeControl={true}
+            onClick={handleMapClick}
+            className="w-full h-full"
+          >
+            <MapCameraController focusCommand={focusCommand} />
+            <BoundaryOverlay
+              points={points}
+              isDrawing={isDrawing}
+              onPointsEdited={handlePointsEdited}
+              onSphericalArea={handleSphericalArea}
+              fitToken={fitToken}
+              containerEl={mapContainerRef.current}
             />
-          </div>
-          <button
-            type="button"
-            disabled={searching}
-            onClick={(e) => void handleVillageSearch(e)}
-            className="min-h-[44px] px-4 py-2.5 rounded-lg bg-[#143D22] text-white text-sm font-medium hover:bg-[#0f2e1a] disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-            <span>{isKn ? 'ಹುಡುಕಿ' : 'Search'}</span>
-          </button>
-        </div>
 
-        <button
-          type="button"
-          onClick={handleUseMyLocation}
-          disabled={locating}
-          className="min-h-[44px] px-4 py-2.5 rounded-lg border border-[#1E5631] bg-[#EEF6F0] text-[#143D22] text-sm font-medium hover:bg-[#dfeee2] disabled:opacity-60 inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {locating ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <LocateFixed className="w-4 h-4" />
+            {/* Show small markers while placing the first 1-2 corners */}
+            {points.length > 0 &&
+              points.length < 3 &&
+              points.map((pt, idx) => (
+                <AdvancedMarker key={`draft-pt-${idx}`} position={pt}>
+                  <div className="w-4 h-4 rounded-full bg-red-600 border-2 border-white shadow-md flex items-center justify-center text-[9px] font-bold text-white">
+                    {idx + 1}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
+            {searchPin && (
+              <AdvancedMarker position={searchPin.pos} title={searchPin.label || 'Selected place'}>
+                <Pin background="#143D22" borderColor="#ffffff" glyphColor="#ffffff" />
+              </AdvancedMarker>
+            )}
+
+            {userPin && (
+              <AdvancedMarker
+                position={userPin}
+                title={isKn ? 'ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಸ್ಥಳ' : 'Your current location'}
+              >
+                <div className="w-4 h-4 rounded-full bg-blue-600 border-2 border-white shadow-md ring-4 ring-blue-500/25" />
+              </AdvancedMarker>
+            )}
+          </GoogleMap>
+
+          {farmName && points.length >= 3 && !isDrawing && (
+            <div className="absolute top-3 left-3 z-10 px-3 py-1.5 rounded-lg bg-white/95 border border-[#DCE5DA] shadow-sm text-xs font-medium text-[#142019] max-w-[70%] truncate pointer-events-none flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-red-600 shrink-0" />
+              <span className="truncate">{farmName}</span>
+            </div>
           )}
-          <span>{isKn ? 'ನನ್ನ ಸ್ಥಳ ಬಳಸಿ' : 'Use my location'}</span>
-        </button>
-      </div>
 
-      {/* Nominatim Search Results */}
-      {searchResults.length > 0 && (
-        <div className="rounded-lg border border-[#CED9CC] bg-white divide-y divide-[#EEF2ED] max-h-48 overflow-y-auto">
-          {searchResults.map((item) => (
-            <button
-              key={item.place_id}
-              type="button"
-              onClick={() => focusSearchResult(item)}
-              className="w-full px-4 py-3 text-left text-sm text-[#142019] hover:bg-[#EEF6F0] flex items-start gap-2.5 cursor-pointer"
-            >
-              <MapPin className="w-4 h-4 text-[#1E5631] shrink-0 mt-0.5" />
-              <span className="leading-snug">{item.display_name}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Map Canvas */}
-      <div className="relative rounded-xl overflow-hidden border border-[#CED9CC] bg-[#E8EDE7]">
-        <div
-          ref={containerRef}
-          className={`w-full ${heightClassName} z-0`}
-          style={{ touchAction: isDrawing ? 'none' : 'auto' }}
-        />
-
-        {farmName && points.length >= 3 && !isDrawing && (
-          <div className="absolute top-3 left-3 z-[400] px-3 py-1.5 rounded-lg bg-white/95 border border-[#DCE5DA] shadow-sm text-xs font-medium text-[#142019] max-w-[75%] truncate">
-            {farmName}
-          </div>
-        )}
-
-        {isDrawing && (
-          <div className="absolute top-3 left-3 right-3 sm:right-auto z-[400] px-3.5 py-2 rounded-lg bg-[#143D22]/95 text-white text-xs sm:text-sm font-medium shadow-md">
-            {isKn
-              ? `ಮೂಲೆಗಳನ್ನು ಒತ್ತಿರಿ: ${drawingCount} ಗುರುತಿಸಲಾಗಿದೆ (ಕನಿಷ್ಠ 3)`
-              : `Tap field corners: ${drawingCount} placed (min 3)`}
-          </div>
-        )}
-      </div>
-
-      {/* Live Area Readout */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="p-4 rounded-xl bg-[#F6F8F5] border border-[#DCE5DA]">
-          <p className="text-xs font-medium text-[#5E7064]">
-            {isKn ? 'ಅಂದಾಜು ಹೊಲದ ವಿಸ್ತೀರ್ಣ' : 'Estimated Farm Area'}
-          </p>
-          {areaText && metrics ? (
-            <>
-              <p className="font-display text-2xl font-bold text-[#142019] mt-1 tabular-nums">
-                {areaText.primary}
-              </p>
-              <p className="text-xs text-[#4A5B50] mt-0.5 font-mono tabular-nums">
-                {areaText.secondary} · {Math.round(metrics.sqm).toLocaleString('en-IN')}{' '}
-                {isKn ? 'ಚ.ಮೀ' : 'm²'}
-              </p>
-            </>
-          ) : (
-            <p className="text-sm text-[#5E7064] mt-1">
-              {cornerCount > 0 && cornerCount < 3
-                ? isKn
-                  ? `ಇನ್ನೂ ${3 - cornerCount} ಮೂಲೆ ಗುರುತಿಸಿ (ಕನಿಷ್ಠ 3 ಬೇಕು).`
-                  : `Tap ${3 - cornerCount} more ${3 - cornerCount === 1 ? 'corner' : 'corners'} (minimum 3 needed).`
-                : isKn
-                  ? 'ಇನ್ನೂ ಗಡಿ ಗುರುತಿಸಿಲ್ಲ. "ಭೂಮಿ ಗುರುತಿಸಿ" ಒತ್ತಿ ಮೂಲೆಗಳನ್ನು ಆಯ್ಕೆಮಾಡಿ.'
-                  : 'No boundary drawn yet. Press "Mark my land" and tap your field corners.'}
-            </p>
-          )}
-        </div>
-
-        <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-950">
-          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-semibold">
-              {isKn ? 'ಅಂದಾಜು ಮಾಹಿತಿ ಮಾತ್ರ' : 'Approximate Area Only'}
-            </p>
-            <p className="mt-0.5 leading-relaxed">
+          {isDrawing && (
+            <div className="absolute top-3 left-3 right-3 sm:right-auto z-10 px-3.5 py-2 rounded-lg bg-[#143D22]/95 text-white text-xs sm:text-sm font-medium shadow-md pointer-events-none">
               {isKn
-                ? 'ನೀವು ಗುರುತಿಸಿದ ಗಡಿಯು ಅಂದಾಜಾಗಿದೆ ಮತ್ತು ಇದು ಕಾನೂನುಬದ್ಧ ಭೂ ಸರ್ವೆ (Survey) ಅಲ್ಲ. 1 ಎಕರೆ = 40 ಗುಂಟೆ.'
-                : 'The drawn boundary is approximate and is not a legal land survey. (1 acre = 40 guntas.)'}
+                ? `ಮೂಲೆಗಳನ್ನು ಒತ್ತಿರಿ: ${points.length} ಗುರುತಿಸಲಾಗಿದೆ (ಕನಿಷ್ಠ 3)`
+                : `Tap field corners: ${points.length} placed (min 3)`}
+            </div>
+          )}
+        </div>
+
+        {/* Live Area Readout */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-4 rounded-xl bg-[#F6F8F5] border border-[#DCE5DA]">
+            <p className="text-xs font-medium text-[#5E7064]">
+              {isKn ? 'ಅಂದಾಜು ಹೊಲದ ವಿಸ್ತೀರ್ಣ' : 'Estimated Farm Area'}
             </p>
+            {areaText && metrics ? (
+              <>
+                <p className="font-display text-2xl font-bold text-[#142019] mt-1 tabular-nums">
+                  {areaText.primary}
+                </p>
+                <p className="text-xs text-[#4A5B50] mt-0.5 font-mono tabular-nums">
+                  {areaText.secondary} · {Math.round(metrics.sqm).toLocaleString('en-IN')}{' '}
+                  {isKn ? 'ಚ.ಮೀ' : 'm²'}
+                </p>
+              </>
+            ) : (
+              <p className="text-sm text-[#5E7064] mt-1">
+                {points.length > 0 && points.length < 3
+                  ? isKn
+                    ? `ಇನ್ನೂ ${3 - points.length} ಮೂಲೆ ಗುರುತಿಸಿ (ಕನಿಷ್ಠ 3 ಬೇಕು).`
+                    : `Tap ${3 - points.length} more ${3 - points.length === 1 ? 'corner' : 'corners'} (minimum 3 needed).`
+                  : isKn
+                    ? 'ನಕ್ಷೆಯ ಮೇಲೆ ಹೊಲದ ಮೂಲೆಗಳನ್ನು ಒತ್ತಿ ಗಡಿ ಗುರುತಿಸಿ.'
+                    : 'Tap each corner of your field on the map to draw your boundary.'}
+              </p>
+            )}
+          </div>
+
+          <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                {isKn ? 'ಅಂದಾಜು ಮಾಹಿತಿ ಮಾತ್ರ' : 'Approximate Area Only'}
+              </p>
+              <p className="mt-0.5 leading-relaxed">
+                {isKn
+                  ? 'ನೀವು ಗುರುತಿಸಿದ ಗಡಿಯು ಅಂದಾಜಾಗಿದೆ ಮತ್ತು ಇದು ಕಾನೂನುಬದ್ಧ ಭೂ ಸರ್ವೆ (Survey) ಅಲ್ಲ. 1 ಎಕರೆ = 40 ಗುಂಟೆ.'
+                  : 'The drawn boundary is approximate and is not a legal land survey. (1 acre = 40 guntas.)'}
+              </p>
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Feedback messages */}
-      {errorMessage && (
-        <div
-          role="alert"
-          className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-900"
-        >
-          {errorMessage}
-        </div>
-      )}
-
-      {statusMessage && !errorMessage && (
-        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 flex items-start gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{statusMessage}</span>
-        </div>
-      )}
-
-      {/* Large Farmer-Friendly Drawing Controls */}
-      <div className="flex flex-wrap gap-2.5">
-        {!isDrawing ? (
-          <button
-            type="button"
-            onClick={startDrawMode}
-            className="min-h-[46px] px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] inline-flex items-center gap-2 cursor-pointer"
+        {/* Feedback Messages */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-900"
           >
-            <Pentagon className="w-4 h-4" />
-            <span>
-              {points.length >= 3
-                ? isKn
-                  ? 'ಹೊಸದಾಗಿ ಗಡಿ ಗುರುತಿಸಿ'
-                  : 'Redraw boundary'
-                : isKn
-                  ? 'ಭೂಮಿ ಗುರುತಿಸಿ'
-                  : 'Mark my land'}
-            </span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleFinishDrawing}
-            className="min-h-[46px] px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] inline-flex items-center gap-2 cursor-pointer"
-          >
-            <Check className="w-4 h-4" />
-            <span>{isKn ? 'ಗಡಿ ಪೂರ್ಣಗೊಳಿಸಿ' : 'Finish boundary'}</span>
-          </button>
+            {errorMessage}
+          </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleUndo}
-          disabled={isDrawing ? drawingCount === 0 : points.length === 0}
-          className="min-h-[46px] px-4 py-2.5 rounded-lg border border-[#CED9CC] bg-white text-sm font-medium text-[#142019] hover:bg-[#F2F6F1] disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
-        >
-          <Undo2 className="w-4 h-4" />
-          <span>{isKn ? 'ಕೊನೆಯ ಮೂಲೆ ತೆಗೆಯಿರಿ' : 'Undo last point'}</span>
-        </button>
+        {statusMessage && !errorMessage && (
+          <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{statusMessage}</span>
+          </div>
+        )}
 
-        <button
-          type="button"
-          onClick={handleClear}
-          disabled={!isDrawing && points.length === 0}
-          className="min-h-[46px] px-4 py-2.5 rounded-lg border border-red-200 bg-red-50 text-sm font-medium text-red-800 hover:bg-red-100 disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
-        >
-          <Trash2 className="w-4 h-4" />
-          <span>{isKn ? 'ಅಳಿಸಿ ಮತ್ತು ಮತ್ತೆ ಬರೆಯಿರಿ' : 'Clear & redraw'}</span>
-        </button>
-
-        {mode === 'standalone' && onSaveBoundary && (
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving || isDrawing || points.length < 3}
-            className="min-h-[46px] px-5 py-2.5 rounded-lg bg-[#143D22] text-white text-sm font-semibold hover:bg-[#0e2a17] disabled:opacity-50 inline-flex items-center gap-2 ml-auto cursor-pointer"
-          >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>
-              {saving
-                ? isKn
-                  ? 'ಉಳಿಸಲಾಗುತ್ತಿದೆ...'
-                  : 'Saving...'
-                : dirty
+        {/* Large Farmer-Friendly Drawing Controls */}
+        <div className="flex flex-wrap gap-2.5">
+          {!isDrawing ? (
+            <button
+              type="button"
+              onClick={handleStartMarkLand}
+              className="min-h-[46px] px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Pentagon className="w-4 h-4" />
+              <span>
+                {points.length >= 3
                   ? isKn
-                    ? 'ನನ್ನ ಹೊಲ ಉಳಿಸಿ'
-                    : 'Save my farm'
+                    ? 'ಹೆಚ್ಚು ಮೂಲೆ ಸೇರಿಸಿ'
+                    : 'Add corners'
                   : isKn
-                    ? 'ನನ್ನ ಹೊಲ ಉಳಿಸಿ'
-                    : 'Save my farm'}
-            </span>
-          </button>
-        )}
+                    ? 'ಭೂಮಿ ಗುರುತಿಸಿ'
+                    : 'Mark my land'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleFinishDrawing}
+              disabled={points.length < 3}
+              className="min-h-[46px] px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Check className="w-4 h-4" />
+              <span>{isKn ? 'ಗಡಿ ಪೂರ್ಣಗೊಳಿಸಿ' : 'Finish boundary'}</span>
+            </button>
+          )}
 
-        {mode === 'form' && points.length >= 3 && !isDrawing && (
           <button
             type="button"
-            onClick={() => void handleSave()}
-            className="min-h-[46px] px-4 py-2.5 rounded-lg bg-[#EEF6F0] border border-[#1E5631] text-[#143D22] text-sm font-medium hover:bg-[#dfeee2] inline-flex items-center gap-2 ml-auto cursor-pointer"
+            onClick={handleUndo}
+            disabled={points.length === 0}
+            className="min-h-[46px] px-4 py-2.5 rounded-lg border border-[#CED9CC] bg-white text-sm font-medium text-[#142019] hover:bg-[#F2F6F1] disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
           >
-            <Check className="w-4 h-4" />
-            <span>{isKn ? 'ಗಡಿ ದೃಢೀಕರಿಸಿ' : 'Confirm boundary'}</span>
+            <Undo2 className="w-4 h-4" />
+            <span>{isKn ? 'ಕೊನೆಯ ಮೂಲೆ ತೆಗೆಯಿರಿ' : 'Undo'}</span>
           </button>
-        )}
+
+          <button
+            type="button"
+            onClick={handleClear}
+            disabled={points.length === 0}
+            className="min-h-[46px] px-4 py-2.5 rounded-lg border border-red-200 bg-red-50 text-sm font-medium text-red-800 hover:bg-red-100 disabled:opacity-50 inline-flex items-center gap-2 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>{isKn ? 'ಅಳಿಸಿ ಮತ್ತು ಮತ್ತೆ ಬರೆಯಿರಿ' : 'Clear'}</span>
+          </button>
+
+          {mode === 'standalone' && onSaveBoundary && (
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={saving || points.length < 3}
+              className="min-h-[46px] px-5 py-2.5 rounded-lg bg-[#143D22] text-white text-sm font-semibold hover:bg-[#0e2a17] disabled:opacity-50 inline-flex items-center gap-2 ml-auto cursor-pointer"
+            >
+              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>
+                {saving
+                  ? isKn
+                    ? 'ಉಳಿಸಲಾಗುತ್ತಿದೆ...'
+                    : 'Saving...'
+                  : dirty
+                    ? isKn
+                      ? 'ನನ್ನ ಹೊಲ ಉಳಿಸಿ'
+                      : 'Save my farm'
+                    : isKn
+                      ? 'ನನ್ನ ಹೊಲ ಉಳಿಸಿ'
+                      : 'Save my farm'}
+              </span>
+            </button>
+          )}
+
+          {mode === 'form' && points.length >= 3 && (
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              className="min-h-[46px] px-4 py-2.5 rounded-lg bg-[#EEF6F0] border border-[#1E5631] text-[#143D22] text-sm font-medium hover:bg-[#dfeee2] inline-flex items-center gap-2 ml-auto cursor-pointer"
+            >
+              <Check className="w-4 h-4" />
+              <span>{isKn ? 'ಗಡಿ ದೃಢೀಕರಿಸಿ' : 'Confirm boundary'}</span>
+            </button>
+          )}
+        </div>
       </div>
-    </div>
+    </APIProvider>
   );
 };

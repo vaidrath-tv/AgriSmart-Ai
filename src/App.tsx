@@ -274,6 +274,14 @@ export default function App() {
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState('');
 
+  // Google Maps demo key quota / auth failure banner state
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  useEffect(() => {
+    const handler = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handler);
+    return () => window.removeEventListener('gmp-quota-exceeded', handler);
+  }, []);
+
   const selectedFarm = useMemo(
     () => farms.find((f) => f.id === selectedFarmId) || farms[0] || null,
     [farms, selectedFarmId]
@@ -912,6 +920,20 @@ export default function App() {
     }
   }, [currentDecision, handleStartPump, hardwareStale, selectedField, sensorOnline]);
 
+  // Auto-stop running pump if sensor goes offline or becomes stale
+  useEffect(() => {
+    if (!selectedField?.pumpRunning) return;
+    if (!sensorOnline || hardwareStale) {
+      const isKn = languageRef.current === 'kn';
+      void handleStopPump(
+        selectedField,
+        isKn
+          ? 'ಸ್ವಯಂ ನಿಲ್ಲಿಸಲಾಗಿದೆ: ಸೆನ್ಸರ್ ಆಫ್‌ಲೈನ್ ಆಗಿದೆ ಅಥವಾ ಮಾಹಿತಿ ಹಳೆಯದಾಗಿದೆ.'
+          : 'Auto-stopped: sensor went offline or stopped sending fresh readings.'
+      );
+    }
+  }, [selectedField, sensorOnline, hardwareStale, handleStopPump]);
+
   // Periodic ESP32 hardware polling when user has registered devices
   useEffect(() => {
     if (devices.length === 0 || !ownerId) return;
@@ -1067,6 +1089,28 @@ export default function App() {
       unreadNotifications={unreadCount}
       onSignOut={handleSignOut}
     >
+      {/* Google Maps API / Demo Key Quota Banner */}
+      {gmpQuotaExceeded && (
+        <div
+          role="alert"
+          className="mb-4 px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+        >
+          <span>
+            {language === 'kn'
+              ? 'Google Maps ಉಚಿತ ಕೋಟಾ ಮಿತಿ ತಲುಪಿದೆ ಅಥವಾ API ಕೀ ಸಮಸ್ಯೆ ಇದೆ. ಮುಂದುವರಿಯಲು ನಿಮ್ಮ ಸ್ವಂತ Google Maps API ಕೀಯನ್ನು ಬಳಸಿ.'
+              : 'Google Maps demo key quota exceeded or authorization failed. Add your own restricted VITE_GOOGLE_MAPS_API_KEY to continue using the map.'}
+          </span>
+          <a
+            href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold underline whitespace-nowrap shrink-0 text-amber-900"
+          >
+            {language === 'kn' ? 'ಸಹಾಯ ಮಾರ್ಗದರ್ಶಿ' : 'Setup guide'}
+          </a>
+        </div>
+      )}
+
       {/* First-run starter banner if verified Firebase user has no farms yet */}
       {!isDemoSandbox && farms.length === 0 && activePage === 'dashboard' && (
         <div className="mb-6 p-5 rounded-xl bg-[#EEF6F0] border border-[#CFE3D2] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1110,6 +1154,44 @@ export default function App() {
           logs={logs}
           notifications={notifications}
           todayWaterLiters={todayWaterLiters}
+          weather={weather}
+          weatherLoading={weatherLoading}
+          weatherError={weatherError}
+          onRefreshWeather={(loc) => void refreshWeather(loc)}
+          pumpElapsedSec={pumpElapsedSec}
+          pumpTargetMin={selectedField ? pumpMeta[selectedField.id]?.targetMinutes || 15 : 15}
+          onChangePumpMode={(mode) => {
+            if (!selectedField) return;
+            setFields((prev) =>
+              prev.map((f) => (f.id === selectedField.id ? { ...f, pumpMode: mode } : f))
+            );
+            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+              void updateFieldPumpDoc(selectedField.id, mode, selectedField.pumpRunning).catch(
+                () => {}
+              );
+            }
+          }}
+          onStartPumpWithDuration={(durationMinutes) => {
+            if (!selectedField) return;
+            void handleStartPump(selectedField, durationMinutes, 'SIMULATED_PUMP').catch((err) => {
+              void pushNotification(
+                'DEVICE_ALERT',
+                'critical',
+                language === 'kn' ? 'ಪಂಪ್ ಪ್ರಾರಂಭಿಸಲು ತಡೆ' : 'Pump Start Blocked',
+                err.message,
+                selectedField.id
+              );
+            });
+          }}
+          onStopPumpNow={() => {
+            if (!selectedField) return;
+            void handleStopPump(
+              selectedField,
+              language === 'kn'
+                ? 'ಡ್ಯಾಶ್‌ಬೋರ್ಡ್‌ನಿಂದ ಪಂಪ್ ನಿಲ್ಲಿಸಲಾಗಿದೆ.'
+                : 'Stopped from dashboard pump control.'
+            );
+          }}
           onNavigate={setActivePage}
           onQuickPumpToggle={() => {
             if (!selectedField) return;
