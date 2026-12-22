@@ -3,6 +3,7 @@ import { getRedirectResult, onAuthStateChanged, sendEmailVerification, signOut, 
 import { Loader2 } from 'lucide-react';
 import { auth } from './lib/firebase';
 import { AuthView, PendingRegistrationMeta } from './components/AuthView';
+import { DashboardLoadingSkeleton } from './components/FarmingAnimations';
 import { DashboardShell } from './components/DashboardShell';
 import { LandingPage } from './components/LandingPage';
 import { AgriAssistantPage } from './components/pages/AgriAssistantPage';
@@ -1014,11 +1015,12 @@ export default function App() {
 
   if (loadingWorkspace || !profile) {
     return (
-      <div className="min-h-screen bg-[#F6F8F5] flex items-center justify-center">
-        <div className="text-center space-y-3">
-          <Loader2 className="w-7 h-7 animate-spin text-[#1E5631] mx-auto" />
+      <div className="min-h-screen bg-[#F6F8F5] flex flex-col items-center justify-center py-8">
+        <div className="text-center space-y-2 mb-2">
+          <Loader2 className="w-6 h-6 animate-spin text-[#1E5631] mx-auto" />
           <p className="text-sm text-[#4A5B50]">{t(language, 'loading_workspace')}</p>
         </div>
+        <DashboardLoadingSkeleton />
       </div>
     );
   }

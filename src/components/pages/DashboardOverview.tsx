@@ -36,6 +36,13 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
+import {
+  CropHealthPlant,
+  PumpPipeFlow,
+  SoilMoistureGauge,
+  WaterTankWave,
+  WeatherSkeleton,
+} from '../FarmingAnimations';
 import { CROP_PROFILES } from '../../data/cropProfiles';
 import {
   cropLabel,
@@ -566,7 +573,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       {!sensorOnline && (
         <div
           role="alert"
-          className="p-4 rounded-xl bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="as-alert-slide p-4 rounded-xl bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
@@ -710,8 +717,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </span>
             </div>
 
+            {/* Water drops flow along pipe ONLY while pump is ON */}
+            <div className="pt-0.5">
+              <PumpPipeFlow
+                running={field.pumpRunning}
+                labelActive={isKn ? 'ನೀರು ಹರಿಯುತ್ತಿದೆ' : 'Flowing'}
+                labelIdle={isKn ? 'ನೀರು ನಿಂತಿದೆ' : 'Idle'}
+              />
+            </div>
+
             {field.pumpRunning && (
-              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs text-emerald-950 font-mono tabular-nums">
+              <div className="as-alert-slide p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs text-emerald-950 font-mono tabular-nums">
                 <span>{isKn ? 'ಚಾಲನೆ ಸಮಯ' : 'Elapsed / Max'}</span>
                 <span className="font-bold">
                   {elapsedMin}:{String(elapsedSecRem).padStart(2, '0')} / {pumpTargetMin}:00 min
@@ -768,7 +784,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <button
               type="button"
               onClick={handlePumpStartClick}
-              className={`w-full min-h-[50px] py-3 px-4 rounded-xl text-base font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+              className={`btn-press w-full min-h-[50px] py-3 px-4 rounded-xl text-base font-bold flex items-center justify-center gap-2 cursor-pointer ${
                 field.pumpRunning
                   ? 'bg-red-600 text-white hover:bg-red-700'
                   : 'bg-[#1E5631] text-white hover:bg-[#143D22]'
@@ -856,7 +872,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           return (
             <div
               key={card.key}
-              className="bg-white border border-[#DCE5DA] rounded-xl p-4 flex flex-col justify-between gap-3"
+              className="card-lift bg-white border border-[#DCE5DA] rounded-xl p-4 flex flex-col justify-between gap-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#4A5B50] leading-tight">
@@ -865,9 +881,34 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 <Icon className="w-4 h-4 text-[#1E5631] shrink-0" />
               </div>
 
-              <div className="font-mono text-2xl font-bold text-[#142019] tabular-nums">
-                {card.value}
-              </div>
+              {card.key === 'soil-moisture' ? (
+                <div className="flex items-end justify-between gap-2">
+                  <div className="font-mono text-2xl font-bold text-[#142019] tabular-nums">
+                    {card.value}
+                  </div>
+                  <SoilMoistureGauge
+                    valuePct={hasLiveOrValidReading ? currentReading!.soilMoisture : null}
+                    targetMin={field.targetMoistureMin}
+                    targetMax={field.targetMoistureMax}
+                    offline={!hasLiveOrValidReading}
+                  />
+                </div>
+              ) : card.key === 'tank' ? (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-mono text-2xl font-bold text-[#142019] tabular-nums">
+                    {card.value}
+                  </div>
+                  <WaterTankWave
+                    levelPct={hasLiveOrValidReading ? currentReading!.waterTankLevel : null}
+                    offline={!hasLiveOrValidReading}
+                    className="w-11 h-12"
+                  />
+                </div>
+              ) : (
+                <div className="font-mono text-2xl font-bold text-[#142019] tabular-nums">
+                  {card.value}
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span
@@ -927,10 +968,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
 
           {weatherLoading && !weather ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-sm text-[#5E7064]">
-              <Loader2 className="w-4 h-4 animate-spin text-[#1E5631]" />
-              <span>{isKn ? 'ಹವಾಮಾನ ಮಾಹಿತಿ ಲೋಡ್ ಆಗುತ್ತಿದೆ...' : 'Loading weather forecast...'}</span>
-            </div>
+            <WeatherSkeleton />
           ) : weatherError && !weather ? (
             <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
               {weatherError}
@@ -1032,7 +1070,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {alertCategories.map((item) => {
+            {alertCategories.map((item, idx) => {
               const Icon = item.icon;
               const style =
                 item.tone === 'critical'
@@ -1043,7 +1081,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                       : 'bg-slate-50 border-slate-200 text-slate-700';
               return (
-                <div key={item.id} className={`p-3 rounded-lg border ${style}`}>
+                <div
+                  key={item.id}
+                  style={{ animationDelay: `${idx * 65}ms` }}
+                  className={`as-alert-slide p-3 rounded-lg border ${style}`}
+                >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-xs font-bold flex items-center gap-1.5">
                       <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1137,6 +1179,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                     <ReferenceLine y={field.targetMoistureMin} stroke="#D97706" strokeDasharray="4 4" />
                     <ReferenceLine y={field.targetMoistureMax} stroke="#1E5631" strokeDasharray="4 4" />
                     <Area
+                      key={`moisture-area-${chartRange}`}
                       type="monotone"
                       dataKey="moisture"
                       name={t(language, 'dash_chart_moisture')}
@@ -1144,6 +1187,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       strokeWidth={2}
                       fill="#4CA64F"
                       fillOpacity={0.18}
+                      isAnimationActive={true}
+                      animationDuration={650}
+                      animationEasing="ease-out"
                     />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -1183,16 +1229,24 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       }}
                     />
                     <Bar
+                      key={`water-base-${chartRange}`}
                       dataKey="baseline"
                       name={t(language, 'dash_chart_baseline')}
                       fill="#DCE5DA"
                       radius={[4, 4, 0, 0]}
+                      isAnimationActive={true}
+                      animationDuration={600}
+                      animationEasing="ease-out"
                     />
                     <Bar
+                      key={`water-used-${chartRange}`}
                       dataKey="used"
                       name={t(language, 'dash_chart_used')}
                       fill="#1E5631"
                       radius={[4, 4, 0, 0]}
+                      isAnimationActive={true}
+                      animationDuration={680}
+                      animationEasing="ease-out"
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -1204,17 +1258,46 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
       {/* Crop Profile & Estimated Savings Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Crop Profile Card */}
-        <div className="lg:col-span-6 bg-white border border-[#DCE5DA] rounded-xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-[#142019] flex items-center gap-2">
-              <Leaf className="w-4 h-4 text-[#1E5631]" />
-              {isKn ? 'ಬೆಳೆ ವಿವರ (Crop Profile)' : 'Crop Profile'}
-            </h2>
+        {/* Crop Profile Card with Moisture-Reactive Plant */}
+        <div className="card-lift lg:col-span-6 bg-white border border-[#DCE5DA] rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <CropHealthPlant
+                moisturePct={hasLiveOrValidReading ? currentReading!.soilMoisture : null}
+                targetMin={field.targetMoistureMin}
+                offline={!hasLiveOrValidReading}
+                sizeClassName="w-12 h-12"
+              />
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-semibold text-[#142019] flex items-center gap-2">
+                  <Leaf className="w-4 h-4 text-[#1E5631] shrink-0" />
+                  <span className="truncate">
+                    {isKn ? 'ಬೆಳೆ ವಿವರ (Crop Profile)' : 'Crop Profile'}
+                  </span>
+                </h2>
+                <p className="text-[11px] text-[#5E7064] truncate">
+                  {!hasLiveOrValidReading
+                    ? isKn
+                      ? 'ಸೆನ್ಸರ್ ಮಾಹಿತಿಗಾಗಿ ಕಾಯುತ್ತಿದೆ'
+                      : 'Waiting for moisture reading'
+                    : currentReading!.soilMoisture < Math.max(15, field.targetMoistureMin - 10)
+                      ? isKn
+                        ? 'ಬೆಳೆ ಒಣಗುತ್ತಿದೆ — ನೀರು ಅಗತ್ಯ'
+                        : 'Dry stress — plant drooping'
+                      : currentReading!.soilMoisture < field.targetMoistureMin
+                        ? isKn
+                          ? 'ಸ್ವಲ್ಪ ಬಾಯಾರಿಕೆಯಾಗಿದೆ'
+                          : 'Slightly thirsty'
+                        : isKn
+                          ? 'ತೇವಾಂಶ ಉತ್ತಮ — ಬೆಳೆ ತಾಜಾವಾಗಿದೆ'
+                          : 'Healthy & hydrated'}
+                </p>
+              </div>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('farm')}
-              className="text-xs font-medium text-[#1E5631] hover:underline cursor-pointer"
+              className="btn-press text-xs font-medium text-[#1E5631] hover:underline shrink-0 cursor-pointer"
             >
               {isKn ? 'ಬದಲಿಸಿ' : 'Edit'}
             </button>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
@@ -31,6 +31,7 @@ import {
   FieldMonitoringPreviewSection,
   SmartIrrigationSection,
 } from './landing/LandingInteractivePreviews';
+import { AnimatedCountUp } from './FarmingAnimations';
 
 interface LandingPageProps {
   onLogin: () => void;
@@ -53,6 +54,32 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const { language, setLanguage } = useLanguage();
   const isKn = language === 'kn';
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [navScrolled, setNavScrolled] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setNavScrolled(window.scrollY > 36);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const tickerItems = isKn
+    ? ['ಲೈವ್ ಸೆನ್ಸರ್‌ಗಳು', 'AI ಸಲಹೆ', 'ನೀರಿನ ಉಳಿತಾಯ', 'ಹವಾಮಾನ ಎಚ್ಚರಿಕೆಗಳು']
+    : ['Live sensors', 'AI advice', 'Water saving', 'Weather alerts'];
+
+  const platformStats = isKn
+    ? [
+        { value: 10, suffix: '', label: 'ಬೆಂಬಲಿತ ಬೆಳೆಗಳು' },
+        { value: 6, suffix: '', label: 'ಮಣ್ಣಿನ ವಿಧಗಳು' },
+        { value: 15, suffix: '%', label: 'ಟ್ಯಾಂಕ್ ಸುರಕ್ಷತಾ ಮಿತಿ' },
+        { value: 3, suffix: '', label: 'ಕಾರ್ಯಾಚರಣೆ ಮೋಡ್‌ಗಳು' },
+      ]
+    : [
+        { value: 10, suffix: '', label: 'Crop profiles' },
+        { value: 6, suffix: '', label: 'Soil types' },
+        { value: 15, suffix: '%', label: 'Tank safety cutoff' },
+        { value: 3, suffix: '', label: 'Operating modes' },
+      ];
 
   const navLinks = [
     { label: t(language, 'nav_home'), href: '#home' },
@@ -369,8 +396,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* =====================================================================
           SECTION 1: STICKY NAVIGATION BAR WITH LANGUAGE SELECTOR
       ===================================================================== */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-[#E2E9E0]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 sm:h-18 flex items-center justify-between gap-2 sm:gap-4">
+      <header
+        className={`sticky top-0 z-40 border-b transition-all duration-300 ${
+          navScrolled
+            ? 'bg-white/88 backdrop-blur-md border-[#D5E1D3] shadow-xs'
+            : 'bg-white/95 backdrop-blur-sm border-[#E2E9E0]'
+        }`}
+      >
+        <div
+          className={`max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 transition-all duration-300 ${
+            navScrolled ? 'h-14 sm:h-15' : 'h-16 sm:h-18'
+          }`}
+        >
           <a href="#home" className="shrink-0 focus:outline-none">
             <BrandLogo variant="dark" size="sm" />
           </a>
@@ -403,7 +440,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <button
               type="button"
               onClick={onGetStarted}
-              className="hidden md:inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="btn-press hidden md:inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t(language, 'nav_get_started')}
               <ArrowRight className="w-4 h-4" />
@@ -489,25 +526,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <div className="relative max-w-7xl mx-auto px-6 py-24 sm:py-32 lg:py-36 min-h-[620px] lg:min-h-[690px] flex flex-col justify-between gap-14">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-end">
-              <motion.div
-                initial={{ opacity: 0, y: 18 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.6 }}
-                className="lg:col-span-7"
-              >
-                <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#9BE0A0] mb-5">
+              <div className="lg:col-span-7">
+                <p
+                  className="as-hero-item text-xs font-semibold tracking-[0.12em] uppercase text-[#9BE0A0] mb-5"
+                  style={{ animationDelay: '40ms' }}
+                >
                   {isKn
                     ? 'ಸ್ಮಾರ್ಟ್ ನೀರು · ಆರೋಗ್ಯಕರ ಬೆಳೆಗಳು · ಉತ್ತಮ ಕೃಷಿ · ಮೈಸೂರು ರೈತರಿಗಾಗಿ'
                     : 'Smart Water · Healthy Crops · Better Farming · Built for Mysuru Farmers'}
                 </p>
 
                 <h1
-                  className={`font-display font-semibold text-white tracking-tight mb-6 ${
+                  className={`as-hero-item font-display font-semibold text-white tracking-tight mb-6 ${
                     isKn
                       ? 'text-3xl sm:text-5xl lg:text-[56px] leading-[1.18]'
                       : 'text-4xl sm:text-5xl lg:text-[64px] leading-[1.06]'
                   }`}
-                  style={{ textWrap: 'balance' }}
+                  style={{ textWrap: 'balance', animationDelay: '140ms' }}
                 >
                   {isKn ? (
                     <>
@@ -524,23 +559,29 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   )}
                 </h1>
 
-                <p className="text-base sm:text-lg text-[#E2EFE5] leading-relaxed max-w-2xl mb-10">
+                <p
+                  className="as-hero-item text-base sm:text-lg text-[#E2EFE5] leading-relaxed max-w-2xl mb-10"
+                  style={{ animationDelay: '260ms' }}
+                >
                   {isKn
                     ? 'ಮೈಸೂರು ಮತ್ತು ಸುತ್ತಮುತ್ತಲಿನ ಸಣ್ಣ ರೈತರಿಗಾಗಿ AI ಆಧಾರಿತ ನೀರಾವರಿ ಸಲಹೆ, ನೇರ ಮಣ್ಣಿನ ತೇವಾಂಶ ಮೇಲ್ವಿಚಾರಣೆ ಮತ್ತು ಸ್ಮಾರ್ಟ್ ನೀರಿನ ನಿರ್ವಹಣೆ.'
                     : 'Empowering small farmers in Mysuru and surrounding rural regions with AI-driven irrigation intelligence, real-time field monitoring and smarter water management.'}
                 </p>
 
-                <div className="flex flex-wrap items-center gap-4">
+                <div
+                  className="as-hero-item flex flex-wrap items-center gap-4"
+                  style={{ animationDelay: '380ms' }}
+                >
                   <a
                     href="#technology"
-                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-white text-[#112B1A] text-sm font-semibold hover:bg-[#EDF5EE] transition-colors"
+                    className="btn-press inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-white text-[#112B1A] text-sm font-semibold hover:bg-[#EDF5EE] transition-colors"
                   >
                     {isKn ? 'ತಂತ್ರಜ್ಞಾನ ತಿಳಿಯಿರಿ' : 'Explore Our Technology'}
                   </a>
                   <button
                     type="button"
                     onClick={onGetStarted}
-                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-[#3E8E41] text-white text-sm font-semibold hover:bg-[#327835] transition-colors cursor-pointer"
+                    className="btn-press inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-[#3E8E41] text-white text-sm font-semibold hover:bg-[#327835] transition-colors cursor-pointer"
                   >
                     {t(language, 'nav_get_started')}
                     <ArrowRight className="w-4 h-4" />
@@ -548,67 +589,120 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <button
                     type="button"
                     onClick={onEnterDemo}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-[#CFE7D0] hover:text-white underline underline-offset-4 cursor-pointer"
+                    className="btn-press inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-[#CFE7D0] hover:text-white underline underline-offset-4 cursor-pointer"
                   >
                     {isKn ? 'ಡೆಮೊ ಮೋಡ್ ಪ್ರಯತ್ನಿಸಿ' : 'Try Demo Sandbox'}
                   </button>
                 </div>
-              </motion.div>
+              </div>
 
-              {/* Subtle Floating Information Cards */}
-              <motion.div
-                initial={{ opacity: 0, y: 24 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.65, delay: 0.15 }}
-                className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3.5"
-              >
-                {[
-                  {
-                    icon: Droplets,
-                    title: isKn ? 'ನೇರ ಮಣ್ಣಿನ ತೇವಾಂಶ' : 'Live Soil Monitoring',
-                    subtitle: isKn
-                      ? 'ESP32 ಹೊಲದ ಸೆನ್ಸರ್ ಮತ್ತು ಬ್ರೌಸರ್ ಸಿಮ್ಯುಲೇಟರ್'
-                      : 'ESP32 root-zone probes & browser field simulator',
-                  },
-                  {
-                    icon: Sparkles,
-                    title: isKn ? 'ಕೃಷಿ ಮಿತ್ರ AI ಸಲಹೆ' : 'AI Irrigation Insights',
-                    subtitle: isKn
-                      ? 'ಭತ್ತ, ರಾಗಿ, ಕಬ್ಬು, ತೆಂಗು ಬೆಳೆಗಳಿಗೆ ಕನ್ನಡದಲ್ಲಿ ಸ್ಪಷ್ಟ ಸಲಹೆ'
-                      : 'Crop-aware rules paired with Kannada & English guidance',
-                  },
-                  {
-                    icon: ShieldCheck,
-                    title: isKn ? 'ಸ್ಮಾರ್ಟ್ ನೀರಿನ ನಿರ್ವಹಣೆ' : 'Smart Water Management',
-                    subtitle: isKn
-                      ? 'ಮಳೆ ಮುನ್ಸೂಚನೆ ಮತ್ತು ಟ್ಯಾಂಕ್ ಸುರಕ್ಷತಾ ಲಾಕ್ ಸಹಿತ'
-                      : 'Rain-aware scheduling with dry-run tank safety cutoffs',
-                  },
-                ].map((card) => {
-                  const Icon = card.icon;
-                  return (
-                    <div
-                      key={card.title}
-                      className="flex items-start gap-4 p-4 rounded-xl bg-[#0D2917]/82 border border-white/15 backdrop-blur-xs"
-                    >
-                      <div className="w-9 h-9 rounded-lg bg-[#3E8E41]/25 text-[#9BE0A0] flex items-center justify-center shrink-0">
-                        <Icon className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <h2 className="font-display text-sm font-semibold text-white">
-                          {card.title}
-                        </h2>
-                        <p className="text-xs text-[#CBE2D0] leading-relaxed mt-0.5">
-                          {card.subtitle}
-                        </p>
-                      </div>
+              {/* Floating Live Demo Preview Cards + Capability Cards */}
+              <div className="lg:col-span-5 space-y-3.5">
+                {/* Gently floating Soil Moisture & Pump Status demo cards */}
+                <div className="grid grid-cols-2 gap-3 mb-1">
+                  <div className="as-float-slow p-3.5 rounded-xl bg-white/95 text-[#112118] border border-white/60 shadow-lg">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[11px] font-semibold text-[#4A5B50]">
+                        {isKn ? 'ಮಣ್ಣಿನ ತೇವಾಂಶ' : 'Soil Moisture'}
+                      </span>
+                      <Droplets className="w-3.5 h-3.5 text-[#1E5631]" />
                     </div>
-                  );
-                })}
-              </motion.div>
+                    <div className="font-mono text-xl font-bold text-[#143D22] tabular-nums">
+                      43.6%
+                    </div>
+                    <p className="text-[10px] font-medium text-amber-800 mt-0.5">
+                      {isKn ? 'ಡೆಮೊ ರೀಡಿಂಗ್' : 'Demo reading'}
+                    </p>
+                  </div>
+
+                  <div className="as-float-slow-delayed p-3.5 rounded-xl bg-white/95 text-[#112118] border border-white/60 shadow-lg">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[11px] font-semibold text-[#4A5B50]">
+                        {isKn ? 'ಪಂಪ್ ಸ್ಥಿತಿ' : 'Pump Status'}
+                      </span>
+                      <span className="w-2 h-2 rounded-full bg-[#3E8E41] animate-pulse" />
+                    </div>
+                    <div className="font-display text-lg font-bold text-[#143D22]">
+                      {isKn ? 'ಸಿದ್ಧವಾಗಿದೆ' : 'Auto Ready'}
+                    </div>
+                    <p className="text-[10px] font-medium text-[#5E7064] mt-0.5">
+                      {isKn ? 'ಡೆಮೊ ಸ್ಥಿತಿ' : 'Demo status'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3.5">
+                  {[
+                    {
+                      icon: Droplets,
+                      title: isKn ? 'ನೇರ ಮಣ್ಣಿನ ತೇವಾಂಶ' : 'Live Soil Monitoring',
+                      subtitle: isKn
+                        ? 'ESP32 ಹೊಲದ ಸೆನ್ಸರ್ ಮತ್ತು ಬ್ರೌಸರ್ ಸಿಮ್ಯುಲೇಟರ್'
+                        : 'ESP32 root-zone probes & browser field simulator',
+                    },
+                    {
+                      icon: Sparkles,
+                      title: isKn ? 'ಕೃಷಿ ಮಿತ್ರ AI ಸಲಹೆ' : 'AI Irrigation Insights',
+                      subtitle: isKn
+                        ? 'ಭತ್ತ, ರಾಗಿ, ಕಬ್ಬು, ತೆಂಗು ಬೆಳೆಗಳಿಗೆ ಕನ್ನಡದಲ್ಲಿ ಸ್ಪಷ್ಟ ಸಲಹೆ'
+                        : 'Crop-aware rules paired with Kannada & English guidance',
+                    },
+                    {
+                      icon: ShieldCheck,
+                      title: isKn ? 'ಸ್ಮಾರ್ಟ್ ನೀರಿನ ನಿರ್ವಹಣೆ' : 'Smart Water Management',
+                      subtitle: isKn
+                        ? 'ಮಳೆ ಮುನ್ಸೂಚನೆ ಮತ್ತು ಟ್ಯಾಂಕ್ ಸುರಕ್ಷತಾ ಲಾಕ್ ಸಹಿತ'
+                        : 'Rain-aware scheduling with dry-run tank safety cutoffs',
+                    },
+                  ].map((card, i) => {
+                    const Icon = card.icon;
+                    return (
+                      <div
+                        key={card.title}
+                        style={{ animationDelay: `${260 + i * 90}ms` }}
+                        className="as-hero-item card-lift flex items-start gap-4 p-4 rounded-xl bg-[#0D2917]/82 border border-white/15 backdrop-blur-xs"
+                      >
+                        <div className="w-9 h-9 rounded-lg bg-[#3E8E41]/25 text-[#9BE0A0] flex items-center justify-center shrink-0">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="font-display text-sm font-semibold text-white">
+                            {card.title}
+                          </h2>
+                          <p className="text-xs text-[#CBE2D0] leading-relaxed mt-0.5">
+                            {card.subtitle}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
         </section>
+
+        {/* Subtle Scrolling Ticker */}
+        <div
+          aria-label={isKn ? 'ಮುಖ್ಯ ಸೌಲಭ್ಯಗಳು' : 'Core capabilities ticker'}
+          className="as-ticker-wrap bg-[#143D22] text-[#E6F4E7] border-y border-[#1E5631] overflow-hidden py-3"
+        >
+          <div className="as-ticker-track">
+            {[0, 1].map((copy) => (
+              <div key={copy} className="flex items-center gap-10 pr-10 shrink-0">
+                {tickerItems.map((label) => (
+                  <span
+                    key={`${copy}-${label}`}
+                    className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-semibold tracking-wide whitespace-nowrap"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#9BE0A0]" aria-hidden="true" />
+                    {label}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
 
         {/* ===================================================================
             SECTION 3: IMPACT CAPABILITY STRIP
@@ -635,6 +729,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </motion.div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Count-up Platform Specs Strip (Real configured limits & counts) */}
+          <div className="border-t border-[#E5ECE4] bg-[#F6F8F5]">
+            <div className="max-w-7xl mx-auto px-6 py-8">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 text-center">
+                {platformStats.map((stat) => (
+                  <div key={stat.label} className="space-y-1">
+                    <div className="font-display text-3xl sm:text-4xl font-bold text-[#143D22]">
+                      <AnimatedCountUp end={stat.value} suffix={stat.suffix} />
+                    </div>
+                    <p className="text-xs font-medium text-[#4A5B50]">{stat.label}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="text-center text-[11px] text-[#5E7064] mt-4">
+                {isKn
+                  ? 'ಪ್ಲಾಟ್‌ಫಾರ್ಮ್‌ನಲ್ಲಿ ಬೆಂಬಲಿತ ನಿಜವಾದ ಬೆಳೆ, ಮಣ್ಣು ಮತ್ತು ಸುರಕ್ಷತಾ ವಿವರಗಳು'
+                  : 'Built-in platform specifications & safety thresholds'}
+              </p>
             </div>
           </div>
         </section>
@@ -712,8 +827,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
 
               <div className="divide-y divide-[#E2E9E0] border-t border-[#E2E9E0]">
-                {problemPoints.map((item) => (
-                  <div key={item.num} className="py-5 flex items-baseline gap-5">
+                {problemPoints.map((item, idx) => (
+                  <motion.div
+                    key={item.num}
+                    initial={{ opacity: 0, y: 12 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, amount: 0.15 }}
+                    transition={{ duration: 0.4, delay: idx * 0.05 }}
+                    className="py-5 flex items-baseline gap-5"
+                  >
                     <span className="font-mono text-xs font-semibold text-[#2A6F3E] tabular-nums shrink-0">
                       {item.num}
                     </span>
@@ -723,7 +845,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </h3>
                       <p className="text-sm text-[#4A5B50] leading-relaxed">{item.desc}</p>
                     </div>
-                  </div>
+                  </motion.div>
                 ))}
               </div>
             </div>
@@ -767,7 +889,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       whileInView={{ opacity: 1, y: 0 }}
                       viewport={{ once: true, amount: 0.25 }}
                       transition={{ duration: 0.45, delay: idx * 0.08 }}
-                      className="p-7 rounded-xl bg-white/[0.04] border border-white/12 hover:border-[#7AD37F]/40 transition-colors"
+                      className="card-lift p-7 rounded-xl bg-white/[0.04] border border-white/12 hover:border-[#7AD37F]/40"
                     >
                       <div className="flex items-start justify-between gap-4 mb-4">
                         <div className="flex items-baseline gap-3">
@@ -858,7 +980,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   whileInView={{ opacity: 1, y: 0 }}
                   viewport={{ once: true, amount: 0.2 }}
                   transition={{ duration: 0.45, delay: idx * 0.06 }}
-                  className="bg-white border border-[#DCE5DA] rounded-xl p-7 flex flex-col justify-between hover:border-[#A8C4A5] transition-colors"
+                  className="card-lift bg-white border border-[#DCE5DA] rounded-xl p-7 flex flex-col justify-between hover:border-[#A8C4A5]"
                 >
                   <div>
                     <div className="w-10 h-10 rounded-lg bg-[#EFF6EE] text-[#1E5631] flex items-center justify-center mb-5">
@@ -919,10 +1041,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                {farmerHighlights.map((item) => {
+                {farmerHighlights.map((item, idx) => {
                   const Icon = item.icon;
                   return (
-                    <div key={item.title} className="space-y-2">
+                    <motion.div
+                      key={item.title}
+                      initial={{ opacity: 0, y: 12 }}
+                      whileInView={{ opacity: 1, y: 0 }}
+                      viewport={{ once: true, amount: 0.15 }}
+                      transition={{ duration: 0.4, delay: idx * 0.05 }}
+                      className="space-y-2"
+                    >
                       <div className="flex items-center gap-2.5">
                         <Icon className="w-4 h-4 text-[#1E5631] shrink-0" />
                         <h3 className="font-display text-sm font-semibold text-[#112118]">
@@ -930,7 +1059,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </h3>
                       </div>
                       <p className="text-xs text-[#4A5B50] leading-relaxed">{item.desc}</p>
-                    </div>
+                    </motion.div>
                   );
                 })}
               </div>
@@ -999,7 +1128,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       whileInView={{ opacity: 1, y: 0 }}
                       viewport={{ once: true, amount: 0.2 }}
                       transition={{ duration: 0.4, delay: idx * 0.05 }}
-                      className="bg-[#FAFBF9] border border-[#DCE5DA] rounded-xl p-5 flex flex-col justify-between relative"
+                      className="card-lift bg-[#FAFBF9] border border-[#DCE5DA] rounded-xl p-5 flex flex-col justify-between relative"
                     >
                       <div>
                         <div className="flex items-center justify-between mb-5">
@@ -1067,7 +1196,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={onGetStarted}
-                className="inline-flex items-center gap-2 px-7 py-3.5 rounded-lg bg-white text-[#112B1A] text-sm font-semibold hover:bg-[#EDF5EE] transition-colors cursor-pointer"
+                className="btn-press inline-flex items-center gap-2 px-7 py-3.5 rounded-lg bg-white text-[#112B1A] text-sm font-semibold hover:bg-[#EDF5EE] transition-colors cursor-pointer"
               >
                 {isKn ? 'AgriSmart AI ಪ್ರಾರಂಭಿಸಿ' : 'Explore AgriSmart AI'}
                 <ArrowRight className="w-4 h-4" />
@@ -1075,7 +1204,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={onEnterDemo}
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg border border-white/25 text-white text-sm font-medium hover:bg-white/10 transition-colors cursor-pointer"
+                className="btn-press inline-flex items-center gap-2 px-6 py-3.5 rounded-lg border border-white/25 text-white text-sm font-medium hover:bg-white/10 transition-colors cursor-pointer"
               >
                 {isKn ? 'ಡೆಮೊ ಮೋಡ್ ತೆರೆಯಿರಿ' : 'Open Demo Sandbox'}
               </button>
