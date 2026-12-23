@@ -48,7 +48,6 @@ import {
   saveNotificationDoc,
   saveRecommendationDoc,
   saveSensorReadingDoc,
-  updateFarmBoundaryDoc,
   updateFarmDoc,
   updateFieldPumpDoc,
 } from './services/firestoreService';
@@ -1343,12 +1342,6 @@ export default function App() {
             setFarms((prev) => prev.map((f) => (f.id === farmId ? { ...f, ...updates } : f)));
             void refreshWeather(updates.location);
           }}
-          onSaveFarmBoundary={async (farmId, boundary) => {
-            if (!isDemoSandbox) {
-              await updateFarmBoundaryDoc(farmId, boundary);
-            }
-            setFarms((prev) => prev.map((f) => (f.id === farmId ? { ...f, ...boundary } : f)));
-          }}
           onCreateField={async (newField) => {
             if (isDemoSandbox) {
               const f: Field = { id: `field_${Date.now()}`, ownerId, ...newField };
@@ -1627,7 +1620,6 @@ export default function App() {
           language={language}
           section={activePage}
           profile={profile}
-          selectedFarm={selectedFarm}
           isDemoSandbox={isDemoSandbox}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
           onResendVerification={
@@ -1644,13 +1636,6 @@ export default function App() {
               await createOrUpdateUserProfile(updated, false);
             }
           }}
-          onSaveFarmBoundary={async (farmId, boundary) => {
-            if (!isDemoSandbox) {
-              await updateFarmBoundaryDoc(farmId, boundary);
-            }
-            setFarms((prev) => prev.map((f) => (f.id === farmId ? { ...f, ...boundary } : f)));
-          }}
-          onGoToMyFarm={() => setActivePage('farm')}
           onSignOut={handleSignOut}
         />
       )}

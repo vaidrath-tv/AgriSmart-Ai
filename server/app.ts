@@ -1011,8 +1011,6 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
             "'self'",
             'data:',
             'blob:',
-            'https://*.tile.openstreetmap.org',
-            'https://tile.openstreetmap.org',
             'https://*.googleusercontent.com',
             'https://*.googleapis.com',
             'https://*.gstatic.com',
@@ -1020,9 +1018,6 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
           ],
           connectSrc: [
             "'self'",
-            'https://nominatim.openstreetmap.org',
-            'https://*.tile.openstreetmap.org',
-            'https://tile.openstreetmap.org',
             'https://*.googleapis.com',
             'https://*.gstatic.com',
             'https://*.firebaseapp.com',

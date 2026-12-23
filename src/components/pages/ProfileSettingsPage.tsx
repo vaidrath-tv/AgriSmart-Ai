@@ -1,27 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, LogOut, MapPin, Save, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, LogOut, Save, ShieldCheck } from 'lucide-react';
 import { operatingModeLabel, t } from '../../data/translations';
 import {
-  Farm,
-  FarmBoundarySavePayload,
   LanguageCode,
   OperatingMode,
   UnitSystem,
   UserProfile,
 } from '../../types';
-import { FarmBoundaryMap } from '../FarmBoundaryMap';
 
 interface ProfileSettingsPageProps {
   language: LanguageCode;
   section: 'profile' | 'settings';
   profile: UserProfile;
-  selectedFarm?: Farm | null;
   isDemoSandbox: boolean;
   emailVerified: boolean;
   onResendVerification?: () => Promise<void>;
   onSaveProfile: (updated: UserProfile) => Promise<void>;
-  onSaveFarmBoundary?: (farmId: string, boundary: FarmBoundarySavePayload) => Promise<void>;
-  onGoToMyFarm?: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -29,13 +23,10 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
   language,
   section,
   profile,
-  selectedFarm,
   isDemoSandbox,
   emailVerified,
   onResendVerification,
   onSaveProfile,
-  onSaveFarmBoundary,
-  onGoToMyFarm,
   onSignOut,
 }) => {
   const isKn = language === 'kn';
@@ -286,60 +277,6 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
           </button>
         </div>
       </form>
-
-      {section === 'profile' && (
-        <section
-          aria-label={isKn ? 'ಭೂಮಿ ಗುರುತಿಸಿ — ನನ್ನ ಹೊಲದ ನಕ್ಷೆ' : 'Mark my land — My Farm Map'}
-          className="bg-white border border-[#DCE5DA] rounded-xl p-5 sm:p-6 space-y-4"
-        >
-          <div className="pb-3 border-b border-[#EEF2ED]">
-            <h2 className="font-display text-lg font-semibold text-[#142019] flex items-center gap-2">
-              <MapPin className="w-5 h-5 text-[#dc2626]" />
-              <span>
-                {isKn ? 'ಭೂಮಿ ಗುರುತಿಸಿ — ನನ್ನ ಹೊಲದ ನಕ್ಷೆ' : 'Mark my land — My Farm Map'}
-              </span>
-            </h2>
-            <p className="text-xs sm:text-sm text-[#5E7064] mt-0.5">
-              {selectedFarm
-                ? isKn
-                  ? `${selectedFarm.name} ಹೊಲದ ಗಡಿಯನ್ನು ಉಪಗ್ರಹ ನಕ್ಷೆಯಲ್ಲಿ ಗುರುತಿಸಿ ಅಥವಾ ಪರಿಶೀಲಿಸಿ.`
-                  : `View or draw the satellite boundary for ${selectedFarm.name}.`
-                : isKn
-                  ? 'ನಕ್ಷೆಯಲ್ಲಿ ಭೂಮಿ ಗುರುತಿಸುವ ಮೊದಲು "ನನ್ನ ಹೊಲ" ವಿಭಾಗದಲ್ಲಿ ನಿಮ್ಮ ಹೊಲವನ್ನು ನೋಂದಾಯಿಸಿ.'
-                  : 'Register a farm in My Farm first so you can draw and save its boundary.'}
-            </p>
-          </div>
-
-          {selectedFarm && onSaveFarmBoundary ? (
-            <FarmBoundaryMap
-              key={selectedFarm.id}
-              language={language}
-              mode="standalone"
-              farmName={selectedFarm.name}
-              initialBoundaryGeoJson={selectedFarm.boundaryGeoJson}
-              initialCenter={
-                typeof selectedFarm.latitude === 'number' &&
-                typeof selectedFarm.longitude === 'number'
-                  ? { lat: selectedFarm.latitude, lng: selectedFarm.longitude }
-                  : null
-              }
-              onSaveBoundary={async (payload) => {
-                await onSaveFarmBoundary(selectedFarm.id, payload);
-              }}
-            />
-          ) : (
-            onGoToMyFarm && (
-              <button
-                type="button"
-                onClick={onGoToMyFarm}
-                className="min-h-[44px] px-4 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] cursor-pointer"
-              >
-                {isKn ? 'ನನ್ನ ಹೊಲಕ್ಕೆ ಹೋಗಿ' : 'Go to My Farm'}
-              </button>
-            )
-          )}
-        </section>
-      )}
 
       <div className="bg-white border border-[#DCE5DA] rounded-xl p-5 flex items-start gap-3 text-xs text-[#4A5B50]">
         <ShieldCheck className="w-5 h-5 text-[#1E5631] shrink-0 mt-0.5" />
