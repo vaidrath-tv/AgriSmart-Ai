@@ -247,8 +247,6 @@ export default function App() {
   const [activePage, setActivePage] = useState<DashboardPage>('dashboard');
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [workspaceError, setWorkspaceError] = useState('');
-  const [sendingVerification, setSendingVerification] = useState(false);
-  const [verificationSent, setVerificationSent] = useState(false);
 
   const pendingRegRef = useRef<PendingRegistrationMeta | null>(null);
 
@@ -296,7 +294,7 @@ export default function App() {
       setProfile((prev) => {
         if (!prev) return prev;
         const updated = { ...prev, preferredLanguage: nextLang };
-        if (!isDemoSandbox && firebaseUser?.emailVerified) {
+        if (!isDemoSandbox && firebaseUser) {
           void createOrUpdateUserProfile(updated, false).catch(() => {});
         }
         return updated;
@@ -329,7 +327,7 @@ export default function App() {
       };
       setNotifications((prev) => [item, ...prev].slice(0, 60));
 
-      if (!isDemoSandbox && firebaseUser?.emailVerified) {
+      if (!isDemoSandbox && firebaseUser) {
         try {
           const docId = await saveNotificationDoc({
             ownerId: firebaseUser.uid,
@@ -416,8 +414,8 @@ export default function App() {
     const lower = rawMsg.toLowerCase();
     if (lower.includes('permission-denied') || lower.includes('permission_denied') || lower.includes('missing or insufficient permissions')) {
       return isKn
-        ? 'ನಿಮ್ಮ ಹೊಲ ಮತ್ತು ತಾಕುಗಳ ಡೇಟಾ ಓದಲು ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ ಅಥವಾ ನಿಮ್ಮ ಇಮೇಲ್ ಪರಿಶೀಲಿಸಿ.'
-        : 'Permission denied while loading your farm and field data. Please sign in again or check your Firestore rules and database configuration.';
+        ? 'ನಿಮ್ಮ ಹೊಲ ಮತ್ತು ತಾಕುಗಳ ಡೇಟಾ ಓದಲು ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಸೈನ್ ಔಟ್ ಮಾಡಿ ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.'
+        : 'Permission denied while loading your farm and field data. Please sign out, sign in again, and retry.';
     }
     if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
       return isKn
@@ -468,11 +466,9 @@ export default function App() {
         if (!userProf) {
           userProf = fallbackProfile;
           pendingRegRef.current = null;
-          if (user.emailVerified) {
-            await createOrUpdateUserProfile(userProf, true).catch((profileWriteErr) => {
-              console.warn('Unable to save initial Firestore user profile:', profileWriteErr);
-            });
-          }
+          await createOrUpdateUserProfile(userProf, true).catch((profileWriteErr) => {
+            console.warn('Unable to save initial Firestore user profile:', profileWriteErr);
+          });
         }
         setProfile(userProf);
         if (userProf.preferredLanguage === 'kn' || userProf.preferredLanguage === 'en') {
@@ -597,7 +593,6 @@ export default function App() {
           setRecommendations([]);
           setNotifications([]);
           setWorkspaceError('');
-          setVerificationSent(false);
         }
         return;
       }
@@ -756,7 +751,7 @@ export default function App() {
       });
       setPumpElapsedSec(0);
 
-      if (!isDemoSandbox && firebaseUser?.emailVerified) {
+      if (!isDemoSandbox && firebaseUser) {
         await updateFieldPumpDoc(fieldToStop.id, fieldToStop.pumpMode, false).catch(() => {});
       }
 
@@ -779,7 +774,7 @@ export default function App() {
       };
       setLogs((prev) => [newLog, ...prev]);
 
-      if (!isDemoSandbox && firebaseUser?.emailVerified) {
+      if (!isDemoSandbox && firebaseUser) {
         try {
           const id = await saveIrrigationLogDoc(newLog);
           setLogs((prev) => prev.map((l) => (l.id === newLog.id ? { ...l, id } : l)));
@@ -853,7 +848,7 @@ export default function App() {
       }));
       setPumpElapsedSec(0);
 
-      if (!isDemoSandbox && firebaseUser?.emailVerified) {
+      if (!isDemoSandbox && firebaseUser) {
         await updateFieldPumpDoc(fieldToStart.id, modeToUse, true).catch(() => {});
       }
 
@@ -1041,7 +1036,6 @@ export default function App() {
     setSelectedFarmId(null);
     setSelectedFieldId(null);
     setWorkspaceError('');
-    setVerificationSent(false);
     await signOut(auth);
     setShowAuthScreen(false);
   };
@@ -1113,7 +1107,7 @@ export default function App() {
 
   // One-click Mysuru starter farm setup for freshly registered Firebase farmers
   const handleCreateStarterFarm = async () => {
-    if (!firebaseUser?.emailVerified) return;
+    if (!firebaseUser) return;
     const isKn = language === 'kn';
     const farm = await createFarmDoc(firebaseUser.uid, {
       name: isKn
@@ -1177,7 +1171,7 @@ export default function App() {
       unreadNotifications={unreadCount}
       onSignOut={handleSignOut}
     >
-      {/* First-run starter banner if verified Firebase user genuinely has no farms yet */}
+      {/* First-run starter banner if signed-in Firebase user genuinely has no farms yet */}
       {!isDemoSandbox && !workspaceError && farms.length === 0 && activePage === 'dashboard' && (
         <div className="mb-6 p-5 rounded-xl bg-[#EEF6F0] border border-[#CFE3D2] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -1185,44 +1179,16 @@ export default function App() {
               {t(language, 'starter_title', { name: profile.fullName })}
             </p>
             <p className="text-xs text-[#3B4C41] mt-0.5">
-              {firebaseUser?.emailVerified
-                ? t(language, 'starter_verified_sub')
-                : t(language, 'starter_unverified_sub')}
+              {t(language, 'starter_verified_sub')}
             </p>
           </div>
-          {firebaseUser?.emailVerified ? (
+          {firebaseUser && (
             <button
               onClick={() => void handleCreateStarterFarm()}
               className="px-4 py-2 rounded-lg bg-[#1E5631] text-white text-xs font-medium hover:bg-[#143D22] whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t(language, 'starter_btn')}
             </button>
-          ) : (
-            firebaseUser && (
-              <button
-                disabled={sendingVerification || verificationSent}
-                onClick={() => {
-                  setSendingVerification(true);
-                  void sendEmailVerification(firebaseUser)
-                    .then(() => setVerificationSent(true))
-                    .catch(() => {})
-                    .finally(() => setSendingVerification(false));
-                }}
-                className="px-4 py-2 rounded-lg bg-[#1E5631] text-white text-xs font-medium hover:bg-[#143D22] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {verificationSent
-                  ? language === 'kn'
-                    ? 'ಪರಿಶೀಲನಾ ಇಮೇಲ್ ಕಳುಹಿಸಲಾಗಿದೆ'
-                    : 'Verification email sent'
-                  : sendingVerification
-                    ? language === 'kn'
-                      ? 'ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ...'
-                      : 'Sending...'
-                    : language === 'kn'
-                      ? 'ಪರಿಶೀಲನಾ ಇಮೇಲ್ ಮರುಕಳುಹಿಸಿ'
-                      : 'Resend verification email'}
-              </button>
-            )
           )}
         </div>
       )}
@@ -1260,7 +1226,7 @@ export default function App() {
             setFields((prev) =>
               prev.map((f) => (f.id === selectedField.id ? { ...f, pumpMode: mode } : f))
             );
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               void updateFieldPumpDoc(selectedField.id, mode, selectedField.pumpRunning).catch(
                 () => {}
               );
@@ -1329,7 +1295,10 @@ export default function App() {
               void refreshWeather(f.location);
               return;
             }
-            const created = await createFarmDoc(ownerId, newFarm);
+            if (!firebaseUser) {
+              throw new Error('Please sign in to save your farm.');
+            }
+            const created = await createFarmDoc(firebaseUser.uid, newFarm);
             setWorkspaceError('');
             setFarms((prev) => [...prev, created]);
             setSelectedFarmId(created.id);
@@ -1349,7 +1318,10 @@ export default function App() {
               setSelectedFieldId(f.id);
               return;
             }
-            const created = await createFieldDoc(ownerId, newField);
+            if (!firebaseUser) {
+              throw new Error('Please sign in to save your field.');
+            }
+            const created = await createFieldDoc(firebaseUser.uid, newField);
             setWorkspaceError('');
             setFields((prev) => [...prev, created]);
             setSelectedFieldId(created.id);
@@ -1377,7 +1349,7 @@ export default function App() {
           onChangeOperatingMode={async (mode) => {
             const updated = { ...profile, operatingMode: mode };
             setProfile(updated);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await createOrUpdateUserProfile(updated, false).catch(() => {});
             }
           }}
@@ -1446,7 +1418,7 @@ export default function App() {
           }}
           onPersistReadingNow={async () => {
             if (!activeReading) return;
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await saveSensorReadingDoc(activeReading);
             }
             void pushNotification(
@@ -1476,7 +1448,7 @@ export default function App() {
           ownerId={ownerId}
           onSaveRecommendation={async (rec) => {
             setRecommendations((prev) => [rec, ...prev]);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               const id = await saveRecommendationDoc(rec);
               setRecommendations((prev) => prev.map((r) => (r.id === rec.id ? { ...r, id } : r)));
             }
@@ -1517,7 +1489,7 @@ export default function App() {
             setFields((prev) =>
               prev.map((f) => (f.id === selectedField.id ? { ...f, pumpMode: mode } : f))
             );
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await updateFieldPumpDoc(selectedField.id, mode, selectedField.pumpRunning).catch(() => {});
             }
           }}
@@ -1544,21 +1516,21 @@ export default function App() {
           onChangeOperatingMode={async (mode) => {
             const updated = { ...profile, operatingMode: mode };
             setProfile(updated);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await createOrUpdateUserProfile(updated, false).catch(() => {});
             }
           }}
           onRegisterDevice={async (payload) => {
             const res = await registerEsp32Device(isDemoSandbox, payload);
             setDevices((prev) => [res.device, ...prev.filter((d) => d.deviceId !== res.device.deviceId)]);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await saveDeviceDocs(ownerId, res.device);
             }
             return { device: res.device, deviceToken: res.credentials.deviceToken };
           }}
           onDeleteDevice={async (deviceId) => {
             await deleteServerDevice(isDemoSandbox, deviceId);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await deleteDeviceDocs(deviceId);
             }
             setDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
@@ -1583,21 +1555,21 @@ export default function App() {
           notifications={notifications}
           onMarkRead={async (id) => {
             setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await markNotificationReadDoc(id).catch(() => {});
             }
           }}
           onMarkAllRead={async () => {
             const unreadIds = notifications.filter((n) => !n.read).map((n) => n.id);
             setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await Promise.all(unreadIds.map((id) => markNotificationReadDoc(id).catch(() => {})));
             }
           }}
           onClearAll={async () => {
             const ids = notifications.map((n) => n.id);
             setNotifications([]);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await Promise.all(ids.map((id) => deleteNotificationDoc(id).catch(() => {})));
             }
           }}
@@ -1632,7 +1604,7 @@ export default function App() {
           onSaveProfile={async (updated) => {
             setLanguage(updated.preferredLanguage);
             setProfile(updated);
-            if (!isDemoSandbox && firebaseUser?.emailVerified) {
+            if (!isDemoSandbox && firebaseUser) {
               await createOrUpdateUserProfile(updated, false);
             }
           }}

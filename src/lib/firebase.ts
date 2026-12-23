@@ -78,30 +78,62 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function getFriendlyFirestoreErrorMessage(
+  error: unknown,
+  operationType?: OperationType
+): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const raw = error instanceof Error ? error.message : String(error || '');
+  const lower = `${code} ${raw}`.toLowerCase();
+
+  if (
+    lower.includes('permission-denied') ||
+    lower.includes('permission_denied') ||
+    lower.includes('insufficient permissions')
+  ) {
+    return "You don't have permission to complete this action. Please sign out, sign in again, and try again.";
+  }
+  if (lower.includes('unauthenticated') || lower.includes('please sign in')) {
+    return 'Please sign in to save and view your farm data.';
+  }
+  if (
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('network')
+  ) {
+    return 'No internet connection right now. Please check your network and try again.';
+  }
+  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+    return 'Daily database limit reached. Please try again tomorrow.';
+  }
+  if (operationType === OperationType.LIST || operationType === OperationType.GET) {
+    return 'Could not load your saved farm data. Please try again.';
+  }
+  if (operationType === OperationType.DELETE) {
+    return 'Could not delete this item right now. Please try again.';
+  }
+  return 'Could not save your data right now. Please try again.';
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  console.error('Firestore Error:', {
     operationType,
     path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+    code: code || undefined,
+    message: error instanceof Error ? error.message : String(error),
+  });
+  throw new Error(getFriendlyFirestoreErrorMessage(error, operationType));
 }
 
 let connectionTested = false;

@@ -112,8 +112,8 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
             </p>
             <p className="mt-0.5">
               {isKn
-                ? 'ನಿಮ್ಮ ಹೊಲದ ದಾಖಲೆಗಳನ್ನು ಕ್ಲೌಡ್‌ನಲ್ಲಿ ಸುರಕ್ಷಿತವಾಗಿ ಉಳಿಸಲು ದಯವಿಟ್ಟು ಇಮೇಲ್ ದೃಢೀಕರಿಸಿ.'
-                : 'Please verify your email address so Cloud Firestore allows saving your private farm records.'}
+                ? 'ನಿಮ್ಮ ಖಾತೆಯನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ಮರುಪಡೆಯಲು ಇಮೇಲ್ ದೃಢೀಕರಿಸುವುದು ಉತ್ತಮ.'
+                : 'Verify your email address anytime to help protect and recover your account. You can still save your farm records.'}
             </p>
           </div>
           {onResendVerification && (

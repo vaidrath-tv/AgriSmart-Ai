@@ -14,7 +14,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   AiRecommendationRecord,
   AppNotification,
@@ -26,6 +26,14 @@ import {
   SensorReading,
   UserProfile,
 } from '../types';
+
+function requireSignedInUid(): string {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid) {
+    throw new Error('Please sign in to save and view your farm data.');
+  }
+  return currentUid;
+}
 
 function tsToMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -63,11 +71,12 @@ export async function createOrUpdateUserProfile(
   profile: UserProfile,
   isNew: boolean
 ): Promise<void> {
-  const path = `users/${profile.uid}`;
+  const ownerUid = requireSignedInUid();
+  const path = `users/${ownerUid}`;
   try {
     if (isNew) {
-      await setDoc(doc(db, 'users', profile.uid), {
-        uid: profile.uid,
+      await setDoc(doc(db, 'users', ownerUid), {
+        uid: ownerUid,
         fullName: profile.fullName.trim().slice(0, 120) || 'Farmer',
         email: profile.email.trim().slice(0, 200),
         phone: (profile.phone || '').trim().slice(0, 30),
@@ -80,7 +89,7 @@ export async function createOrUpdateUserProfile(
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(doc(db, 'users', profile.uid), {
+      await updateDoc(doc(db, 'users', ownerUid), {
         fullName: profile.fullName.trim().slice(0, 120) || 'Farmer',
         phone: (profile.phone || '').trim().slice(0, 30),
         farmLocation: (profile.farmLocation || '').trim().slice(0, 160),
@@ -96,9 +105,10 @@ export async function createOrUpdateUserProfile(
   }
 }
 
-export async function listUserFarms(uid: string): Promise<Farm[]> {
+export async function listUserFarms(_uid: string): Promise<Farm[]> {
   try {
-    const q = query(collection(db, 'farms'), where('ownerId', '==', uid), limit(25));
+    const ownerUid = requireSignedInUid();
+    const q = query(collection(db, 'farms'), where('ownerId', '==', ownerUid), limit(25));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Farm, 'id'>) }));
   } catch (err) {
@@ -131,11 +141,12 @@ function sanitizeBoundaryFields(
   return out;
 }
 
-export async function createFarmDoc(uid: string, farm: Omit<Farm, 'id' | 'ownerId'>): Promise<Farm> {
+export async function createFarmDoc(_uid: string, farm: Omit<Farm, 'id' | 'ownerId'>): Promise<Farm> {
   try {
+    const ownerUid = requireSignedInUid();
     const boundaryFields = sanitizeBoundaryFields(farm);
     const payload = {
-      ownerId: uid,
+      ownerId: ownerUid,
       name: farm.name.trim().slice(0, 120),
       location: farm.location.trim().slice(0, 160),
       totalArea: Math.max(0.01, Math.min(100000, Number(farm.totalArea) || 1)),
@@ -149,7 +160,7 @@ export async function createFarmDoc(uid: string, farm: Omit<Farm, 'id' | 'ownerI
     const ref = await addDoc(collection(db, 'farms'), payload);
     return {
       id: ref.id,
-      ownerId: uid,
+      ownerId: ownerUid,
       name: payload.name,
       location: payload.location,
       totalArea: payload.totalArea,
@@ -200,9 +211,10 @@ export async function updateFarmBoundaryDoc(
   }
 }
 
-export async function listUserFields(uid: string): Promise<Field[]> {
+export async function listUserFields(_uid: string): Promise<Field[]> {
   try {
-    const q = query(collection(db, 'fields'), where('ownerId', '==', uid), limit(50));
+    const ownerUid = requireSignedInUid();
+    const q = query(collection(db, 'fields'), where('ownerId', '==', ownerUid), limit(50));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Field, 'id'>) }));
   } catch (err) {
@@ -210,12 +222,13 @@ export async function listUserFields(uid: string): Promise<Field[]> {
   }
 }
 
-export async function createFieldDoc(uid: string, field: Omit<Field, 'id' | 'ownerId'>): Promise<Field> {
+export async function createFieldDoc(_uid: string, field: Omit<Field, 'id' | 'ownerId'>): Promise<Field> {
   try {
+    const ownerUid = requireSignedInUid();
     const minM = Math.max(5, Math.min(90, Number(field.targetMoistureMin) || 40));
     const maxM = Math.max(minM + 5, Math.min(100, Number(field.targetMoistureMax) || 68));
     const payload = {
-      ownerId: uid,
+      ownerId: ownerUid,
       farmId: field.farmId,
       name: field.name.trim().slice(0, 120),
       area: Math.max(0.01, Math.min(100000, Number(field.area) || 1)),
@@ -235,7 +248,7 @@ export async function createFieldDoc(uid: string, field: Omit<Field, 'id' | 'own
     const ref = await addDoc(collection(db, 'fields'), payload);
     return {
       id: ref.id,
-      ownerId: uid,
+      ownerId: ownerUid,
       farmId: payload.farmId,
       name: payload.name,
       area: payload.area,
@@ -281,8 +294,9 @@ export async function deleteFieldDoc(fieldId: string): Promise<void> {
 
 export async function saveSensorReadingDoc(reading: Omit<SensorReading, 'id' | 'createdAtMs'>): Promise<string> {
   try {
+    const ownerUid = requireSignedInUid();
     const ref = await addDoc(collection(db, 'sensorReadings'), {
-      ownerId: reading.ownerId,
+      ownerId: ownerUid,
       farmId: reading.farmId,
       fieldId: reading.fieldId,
       deviceId: (reading.deviceId || 'sim-engine').slice(0, 128),
@@ -304,11 +318,12 @@ export async function saveSensorReadingDoc(reading: Omit<SensorReading, 'id' | '
   }
 }
 
-export async function listSensorReadings(uid: string): Promise<SensorReading[]> {
+export async function listSensorReadings(_uid: string): Promise<SensorReading[]> {
   try {
+    const ownerUid = requireSignedInUid();
     const q = query(
       collection(db, 'sensorReadings'),
-      where('ownerId', '==', uid),
+      where('ownerId', '==', ownerUid),
       orderBy('createdAt', 'desc'),
       limit(60)
     );
@@ -339,7 +354,8 @@ export async function listSensorReadings(uid: string): Promise<SensorReading[]> 
   } catch (err) {
     // Fallback without orderBy if composite index is building
     try {
-      const q2 = query(collection(db, 'sensorReadings'), where('ownerId', '==', uid), limit(60));
+      const ownerUid = requireSignedInUid();
+      const q2 = query(collection(db, 'sensorReadings'), where('ownerId', '==', ownerUid), limit(60));
       const snap = await getDocs(q2);
       return snap.docs
         .map((d) => {
@@ -372,8 +388,9 @@ export async function listSensorReadings(uid: string): Promise<SensorReading[]> 
 
 export async function saveIrrigationLogDoc(log: Omit<IrrigationLog, 'id' | 'createdAtMs'>): Promise<string> {
   try {
+    const ownerUid = requireSignedInUid();
     const ref = await addDoc(collection(db, 'irrigationLogs'), {
-      ownerId: log.ownerId,
+      ownerId: ownerUid,
       farmId: log.farmId,
       fieldId: log.fieldId,
       mode: log.mode,
@@ -393,9 +410,10 @@ export async function saveIrrigationLogDoc(log: Omit<IrrigationLog, 'id' | 'crea
   }
 }
 
-export async function listIrrigationLogs(uid: string): Promise<IrrigationLog[]> {
+export async function listIrrigationLogs(_uid: string): Promise<IrrigationLog[]> {
   try {
-    const q = query(collection(db, 'irrigationLogs'), where('ownerId', '==', uid), limit(60));
+    const ownerUid = requireSignedInUid();
+    const q = query(collection(db, 'irrigationLogs'), where('ownerId', '==', ownerUid), limit(60));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => {
@@ -426,8 +444,9 @@ export async function saveRecommendationDoc(
   rec: Omit<AiRecommendationRecord, 'id' | 'createdAtMs' | 'factors' | 'shouldIrrigate'>
 ): Promise<string> {
   try {
+    const ownerUid = requireSignedInUid();
     const ref = await addDoc(collection(db, 'aiRecommendations'), {
-      ownerId: rec.ownerId,
+      ownerId: ownerUid,
       farmId: rec.farmId,
       fieldId: rec.fieldId,
       decision: rec.decision,
@@ -450,9 +469,10 @@ export async function saveRecommendationDoc(
   }
 }
 
-export async function listRecommendations(uid: string): Promise<AiRecommendationRecord[]> {
+export async function listRecommendations(_uid: string): Promise<AiRecommendationRecord[]> {
   try {
-    const q = query(collection(db, 'aiRecommendations'), where('ownerId', '==', uid), limit(30));
+    const ownerUid = requireSignedInUid();
+    const q = query(collection(db, 'aiRecommendations'), where('ownerId', '==', ownerUid), limit(30));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => {
@@ -487,8 +507,9 @@ export async function listRecommendations(uid: string): Promise<AiRecommendation
 
 export async function saveNotificationDoc(notif: Omit<AppNotification, 'id' | 'createdAtMs'>): Promise<string> {
   try {
+    const ownerUid = requireSignedInUid();
     const ref = await addDoc(collection(db, 'notifications'), {
-      ownerId: notif.ownerId,
+      ownerId: ownerUid,
       farmId: (notif.farmId || '').slice(0, 128),
       fieldId: (notif.fieldId || '').slice(0, 128),
       type: notif.type,
@@ -505,9 +526,10 @@ export async function saveNotificationDoc(notif: Omit<AppNotification, 'id' | 'c
   }
 }
 
-export async function listNotifications(uid: string): Promise<AppNotification[]> {
+export async function listNotifications(_uid: string): Promise<AppNotification[]> {
   try {
-    const q = query(collection(db, 'notifications'), where('ownerId', '==', uid), limit(50));
+    const ownerUid = requireSignedInUid();
+    const q = query(collection(db, 'notifications'), where('ownerId', '==', ownerUid), limit(50));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => {
@@ -551,12 +573,13 @@ export async function deleteNotificationDoc(id: string): Promise<void> {
 }
 
 export async function saveDeviceDocs(
-  uid: string,
+  _uid: string,
   device: RegisteredDevice
 ): Promise<void> {
   try {
+    const ownerUid = requireSignedInUid();
     await setDoc(doc(db, 'devices', device.deviceId), {
-      ownerId: uid,
+      ownerId: ownerUid,
       farmId: device.farmId,
       fieldId: device.fieldId,
       deviceName: device.deviceName.slice(0, 120),
@@ -572,7 +595,7 @@ export async function saveDeviceDocs(
     });
 
     await setDoc(doc(db, 'deviceConfigurations', device.deviceId), {
-      ownerId: uid,
+      ownerId: ownerUid,
       deviceId: device.deviceId,
       pollingIntervalSec: device.config?.pollingIntervalSec || 30,
       heartbeatTimeoutSec: device.config?.heartbeatTimeoutSec || 90,
@@ -587,9 +610,10 @@ export async function saveDeviceDocs(
   }
 }
 
-export async function listUserDevicesDoc(uid: string): Promise<RegisteredDevice[]> {
+export async function listUserDevicesDoc(_uid: string): Promise<RegisteredDevice[]> {
   try {
-    const q = query(collection(db, 'devices'), where('ownerId', '==', uid), limit(30));
+    const ownerUid = requireSignedInUid();
+    const q = query(collection(db, 'devices'), where('ownerId', '==', ownerUid), limit(30));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();

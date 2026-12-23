@@ -16,16 +16,8 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
-    }
-
-    function isVerifiedOwner(uid) {
-      return isVerified() && request.auth.uid == uid;
     }
 
     function incoming() {
@@ -57,12 +49,14 @@ service cloud.firestore {
     }
 
     function ownsFarm(farmId) {
-      return exists(/databases/$(database)/documents/farms/$(farmId)) &&
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/farms/$(farmId)) &&
              get(/databases/$(database)/documents/farms/$(farmId)).data.ownerId == request.auth.uid;
     }
 
     function ownsDevice(deviceId) {
-      return exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/devices/$(deviceId)) &&
              get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
     }
 
@@ -403,13 +397,13 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
-      allow create: if isVerifiedOwner(userId) &&
+      allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().uid == userId &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId) &&
+      allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().uid == existing().uid &&
@@ -425,12 +419,12 @@ service cloud.firestore {
     match /farms/{farmId} {
       allow get: if isValidId(farmId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(farmId) &&
                        isValidFarm(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time;
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(farmId) &&
                        isValidFarm(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -443,19 +437,19 @@ service cloud.firestore {
                          'boundaryGeoJson', 'boundaryAreaSqm', 'boundaryAreaAcres',
                          'boundaryAreaGuntas', 'updatedAt'
                        ]);
-      allow delete: if isVerified() && isValidId(farmId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(farmId) && existing().ownerId == request.auth.uid;
     }
 
     match /fields/{fieldId} {
       allow get: if isValidId(fieldId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(fieldId) &&
                        isValidField(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time &&
                        ownsFarm(incoming().farmId);
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(fieldId) &&
                        isValidField(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -472,18 +466,18 @@ service cloud.firestore {
                            'pumpMode', 'pumpRunning', 'updatedAt'
                          ])
                        );
-      allow delete: if isVerified() && isValidId(fieldId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(fieldId) && existing().ownerId == request.auth.uid;
     }
 
     match /cropProfiles/{profileId} {
       allow get: if isValidId(profileId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(profileId) &&
                        isValidCropProfile(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time;
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(profileId) &&
                        isValidCropProfile(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -494,19 +488,19 @@ service cloud.firestore {
                          'cropType', 'soilType', 'targetMoistureMin', 'targetMoistureMax',
                          'optimalTempMin', 'optimalTempMax', 'waterNeedMmPerDay', 'notes', 'updatedAt'
                        ]);
-      allow delete: if isVerified() && isValidId(profileId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(profileId) && existing().ownerId == request.auth.uid;
     }
 
     match /devices/{deviceId} {
       allow get: if isValidId(deviceId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(deviceId) &&
                        isValidDevice(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time &&
                        ownsFarm(incoming().farmId);
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(deviceId) &&
                        isValidDevice(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -522,7 +516,7 @@ service cloud.firestore {
                            'tankSensorOk', 'flowSensorOk', 'lastHeartbeatAt', 'updatedAt'
                          ])
                        );
-      allow delete: if isVerified() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
     }
 
     match /deviceCredentials/{deviceId} {
@@ -532,14 +526,14 @@ service cloud.firestore {
     match /deviceConfigurations/{deviceId} {
       allow get: if isValidId(deviceId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(deviceId) &&
                        isValidDeviceConfiguration(incoming()) &&
                        incoming().deviceId == deviceId &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time &&
                        ownsDevice(deviceId);
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(deviceId) &&
                        isValidDeviceConfiguration(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -552,43 +546,43 @@ service cloud.firestore {
                          'moistureCalibrationDry', 'moistureCalibrationWet',
                          'autoControlEnabled', 'updatedAt'
                        ]);
-      allow delete: if isVerified() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
     }
 
     match /deviceHeartbeats/{heartbeatId} {
       allow get: if isValidId(heartbeatId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(heartbeatId) &&
                        isValidDeviceHeartbeat(incoming()) &&
                        incoming().createdAt == request.time &&
                        ownsDevice(incoming().deviceId);
       allow update: if false;
-      allow delete: if isVerified() && isValidId(heartbeatId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(heartbeatId) && existing().ownerId == request.auth.uid;
     }
 
     match /sensorReadings/{readingId} {
       allow get: if isValidId(readingId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(readingId) &&
                        isValidSensorReading(incoming()) &&
                        incoming().createdAt == request.time &&
                        ownsFarm(incoming().farmId);
       allow update: if false;
-      allow delete: if isVerified() && isValidId(readingId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(readingId) && existing().ownerId == request.auth.uid;
     }
 
     match /irrigationCommands/{commandId} {
       allow get: if isValidId(commandId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(commandId) &&
                        isValidIrrigationCommand(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time &&
                        ownsFarm(incoming().farmId);
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(commandId) &&
                        isValidIrrigationCommand(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -601,19 +595,19 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'status', 'reason', 'updatedAt'
                        ]);
-      allow delete: if isVerified() && isValidId(commandId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(commandId) && existing().ownerId == request.auth.uid;
     }
 
     match /irrigationLogs/{logId} {
       allow get: if isValidId(logId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(logId) &&
                        isValidIrrigationLog(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time &&
                        ownsFarm(incoming().farmId);
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(logId) &&
                        isValidIrrigationLog(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -627,30 +621,30 @@ service cloud.firestore {
                          'status', 'durationMinutes', 'waterConsumedLiters',
                          'moistureAfter', 'reason', 'updatedAt'
                        ]);
-      allow delete: if isVerified() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
     }
 
     match /aiRecommendations/{recId} {
       allow get: if isValidId(recId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(recId) &&
                        isValidAiRecommendation(incoming()) &&
                        incoming().createdAt == request.time &&
                        ownsFarm(incoming().farmId);
       allow update: if false;
-      allow delete: if isVerified() && isValidId(recId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(recId) && existing().ownerId == request.auth.uid;
     }
 
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId) && isOwner(existing().ownerId);
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
                        isValidId(notificationId) &&
                        isValidNotification(incoming()) &&
                        incoming().createdAt == request.time &&
                        incoming().updatedAt == request.time;
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
                        isValidId(notificationId) &&
                        isValidNotification(incoming()) &&
                        existing().ownerId == request.auth.uid &&
@@ -660,7 +654,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'read', 'updatedAt'
                        ]);
-      allow delete: if isVerified() && isValidId(notificationId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(notificationId) && existing().ownerId == request.auth.uid;
     }
   }
 }
