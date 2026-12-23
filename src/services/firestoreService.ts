@@ -233,7 +233,23 @@ export async function createFieldDoc(uid: string, field: Omit<Field, 'id' | 'own
       updatedAt: serverTimestamp(),
     };
     const ref = await addDoc(collection(db, 'fields'), payload);
-    return { id: ref.id, ...payload };
+    return {
+      id: ref.id,
+      ownerId: uid,
+      farmId: payload.farmId,
+      name: payload.name,
+      area: payload.area,
+      areaUnit: payload.areaUnit,
+      cropType: payload.cropType,
+      soilType: payload.soilType,
+      sowingDate: payload.sowingDate,
+      growthStage: payload.growthStage,
+      targetMoistureMin: payload.targetMoistureMin,
+      targetMoistureMax: payload.targetMoistureMax,
+      flowRateLpm: payload.flowRateLpm,
+      pumpMode: payload.pumpMode,
+      pumpRunning: payload.pumpRunning,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, 'fields');
   }

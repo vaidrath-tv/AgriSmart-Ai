@@ -142,7 +142,7 @@ service cloud.firestore {
              isValidString(data.name, 1, 120) &&
              isValidNumber(data.area, 0.01, 100000) &&
              data.areaUnit in ['acres', 'hectares'] &&
-             data.cropType in ['Rice', 'Wheat', 'Maize', 'Tomato', 'Sugarcane', 'Ragi', 'Groundnut', 'Vegetables', 'Other'] &&
+             data.cropType in ['Rice', 'Wheat', 'Maize', 'Tomato', 'Sugarcane', 'Ragi', 'Coconut', 'Groundnut', 'Vegetables', 'Other'] &&
              data.soilType in ['Sandy', 'Clay', 'Loamy', 'Silty', 'Black soil', 'Red soil'] &&
              isValidString(data.sowingDate, 4, 32) &&
              data.growthStage in ['Germination', 'Vegetative', 'Flowering', 'Grain Filling', 'Maturity'] &&
@@ -169,7 +169,7 @@ service cloud.firestore {
              ]) &&
              isValidId(data.ownerId) &&
              data.ownerId == request.auth.uid &&
-             data.cropType in ['Rice', 'Wheat', 'Maize', 'Tomato', 'Sugarcane', 'Ragi', 'Groundnut', 'Vegetables', 'Other'] &&
+             data.cropType in ['Rice', 'Wheat', 'Maize', 'Tomato', 'Sugarcane', 'Ragi', 'Coconut', 'Groundnut', 'Vegetables', 'Other'] &&
              data.soilType in ['Sandy', 'Clay', 'Loamy', 'Silty', 'Black soil', 'Red soil'] &&
              isValidNumber(data.targetMoistureMin, 5, 95) &&
              isValidNumber(data.targetMoistureMax, 10, 100) &&

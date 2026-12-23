@@ -247,6 +247,9 @@ export default function App() {
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   const [activePage, setActivePage] = useState<DashboardPage>('dashboard');
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [sendingVerification, setSendingVerification] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
 
   const pendingRegRef = useRef<PendingRegistrationMeta | null>(null);
 
@@ -274,14 +277,6 @@ export default function App() {
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState('');
-
-  // Google Maps demo key quota / auth failure banner state
-  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
-  useEffect(() => {
-    const handler = () => setGmpQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handler);
-    return () => window.removeEventListener('gmp-quota-exceeded', handler);
-  }, []);
 
   const selectedFarm = useMemo(
     () => farms.find((f) => f.id === selectedFarmId) || farms[0] || null,
@@ -415,29 +410,36 @@ export default function App() {
     });
   }, [fields, ownerId]);
 
-  // Complete any pending mobile Google redirect login + subscribe to Firebase Auth
-  useEffect(() => {
-    void getRedirectResult(auth).catch(() => {});
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
+  // Helper to format Firestore errors into clear farmer-friendly messages
+  const formatWorkspaceError = useCallback((rawErr: unknown, lang: LanguageCode): string => {
+    const isKn = lang === 'kn';
+    const rawMsg = rawErr instanceof Error ? rawErr.message : String(rawErr || '');
+    const lower = rawMsg.toLowerCase();
+    if (lower.includes('permission-denied') || lower.includes('permission_denied') || lower.includes('missing or insufficient permissions')) {
+      return isKn
+        ? 'ನಿಮ್ಮ ಹೊಲ ಮತ್ತು ತಾಕುಗಳ ಡೇಟಾ ಓದಲು ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ ಅಥವಾ ನಿಮ್ಮ ಇಮೇಲ್ ಪರಿಶೀಲಿಸಿ.'
+        : 'Permission denied while loading your farm and field data. Please sign in again or check your Firestore rules and database configuration.';
+    }
+    if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
+      return isKn
+        ? 'ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ದುರ್ಬಲವಾಗಿದೆ. ನಿಮ್ಮ ಹೊಲದ ಡೇಟಾ ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+        : 'Unable to reach Firebase right now. Please check your internet connection and retry.';
+    }
+    if (lower.includes('quota')) {
+      return isKn
+        ? 'ಡೇಟಾಬೇಸ್ ಉಚಿತ ದೈನಂದಿನ ಮಿತಿ ತಲುಪಿದೆ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+        : 'Firestore free daily quota exceeded. Please try again after the daily reset.';
+    }
+    return isKn
+      ? 'ನಿಮ್ಮ ಹೊಲ ಮತ್ತು ತಾಕುಗಳ ಡೇಟಾ ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+      : 'Could not load your saved farm and field data. Please try again.';
+  }, []);
 
-      if (!user) {
-        if (!isDemoSandboxRef.current) {
-          setProfile(null);
-          setFarms([]);
-          setFields([]);
-          setDevices([]);
-          setLogs([]);
-          setRecommendations([]);
-          setNotifications([]);
-        }
-        return;
-      }
-
-      setIsDemoSandbox(false);
-      setShowAuthScreen(false);
+  // Reusable workspace hydration (used on auth sign-in, page refresh, and manual retry)
+  const loadWorkspace = useCallback(
+    async (user: User) => {
       setLoadingWorkspace(true);
+      setWorkspaceError('');
 
       const meta = pendingRegRef.current;
       const fallbackProfile: UserProfile = {
@@ -488,18 +490,54 @@ export default function App() {
           listUserDevicesDoc(user.uid),
         ]);
 
-        const loadedFarms = settled[0].status === 'fulfilled' ? settled[0].value : [];
-        const loadedFields = settled[1].status === 'fulfilled' ? settled[1].value : [];
+        const farmsResult = settled[0];
+        const fieldsResult = settled[1];
+
+        if (farmsResult.status === 'rejected') {
+          console.error('Failed to load farms from Firestore:', farmsResult.reason);
+        }
+        if (fieldsResult.status === 'rejected') {
+          console.error('Failed to load fields from Firestore:', fieldsResult.reason);
+        }
+
+        if (farmsResult.status === 'rejected' || fieldsResult.status === 'rejected') {
+          const primaryErr =
+            farmsResult.status === 'rejected'
+              ? farmsResult.reason
+              : fieldsResult.status === 'rejected'
+                ? fieldsResult.reason
+                : null;
+          setWorkspaceError(formatWorkspaceError(primaryErr, languageRef.current));
+        }
+
+        const loadedFarms = farmsResult.status === 'fulfilled' ? farmsResult.value : [];
+        const loadedFields = fieldsResult.status === 'fulfilled' ? fieldsResult.value : [];
         const loadedLogs = settled[2].status === 'fulfilled' ? settled[2].value : [];
         const loadedRecs = settled[3].status === 'fulfilled' ? settled[3].value : [];
         const loadedNotifs = settled[4].status === 'fulfilled' ? settled[4].value : [];
         const loadedReadings = settled[5].status === 'fulfilled' ? settled[5].value : [];
         const fsDevices = settled[6].status === 'fulfilled' ? settled[6].value : [];
 
-        setFarms(loadedFarms);
-        if (loadedFarms[0]) setSelectedFarmId(loadedFarms[0].id);
-        setFields(loadedFields);
-        if (loadedFields[0]) setSelectedFieldId(loadedFields[0].id);
+        if (farmsResult.status === 'fulfilled') {
+          setFarms(loadedFarms);
+          setSelectedFarmId((prev) =>
+            prev && loadedFarms.some((f) => f.id === prev) ? prev : loadedFarms[0]?.id || null
+          );
+        }
+
+        if (fieldsResult.status === 'fulfilled') {
+          setFields(loadedFields);
+          const effectiveFarmId =
+            farmsResult.status === 'fulfilled' ? loadedFarms[0]?.id || null : null;
+          setSelectedFieldId((prev) => {
+            if (prev && loadedFields.some((f) => f.id === prev)) return prev;
+            const farmMatch = effectiveFarmId
+              ? loadedFields.find((f) => f.farmId === effectiveFarmId)
+              : null;
+            return farmMatch?.id || loadedFields[0]?.id || null;
+          });
+        }
+
         setLogs(loadedLogs);
         setRecommendations(loadedRecs);
         setNotifications(loadedNotifs);
@@ -531,13 +569,52 @@ export default function App() {
       } catch (err) {
         console.error('Error hydrating farmer workspace:', err);
         setProfile((prev) => prev || fallbackProfile);
+        setWorkspaceError(formatWorkspaceError(err, languageRef.current));
       } finally {
         setLoadingWorkspace(false);
       }
+    },
+    [formatWorkspaceError, refreshWeather, setLanguage]
+  );
+
+  // Complete any pending mobile Google redirect login + subscribe to Firebase Auth
+  useEffect(() => {
+    void getRedirectResult(auth).catch(() => {});
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setFirebaseUser(null);
+        setAuthReady(true);
+        if (!isDemoSandboxRef.current) {
+          setProfile(null);
+          setFarms([]);
+          setSelectedFarmId(null);
+          setFields([]);
+          setSelectedFieldId(null);
+          setDevices([]);
+          setSensorHistory({});
+          setSimByField({});
+          setPumpMeta({});
+          setLogs([]);
+          setRecommendations([]);
+          setNotifications([]);
+          setWorkspaceError('');
+          setVerificationSent(false);
+        }
+        return;
+      }
+
+      setIsDemoSandbox(false);
+      setShowAuthScreen(false);
+      setLoadingWorkspace(true);
+      setWorkspaceError('');
+      setFirebaseUser(user);
+      setAuthReady(true);
+
+      await loadWorkspace(user);
     });
 
     return () => unsub();
-  }, [refreshWeather, setLanguage]);
+  }, [loadWorkspace]);
 
   // Enter Clearly Labelled Demo Sandbox with isolated signed server session
   const enterDemoSandbox = () => {
@@ -952,10 +1029,20 @@ export default function App() {
       setDemoSandboxId('');
       setProfile(null);
       setFarms([]);
+      setSelectedFarmId(null);
       setFields([]);
+      setSelectedFieldId(null);
+      setSensorHistory({});
+      setSimByField({});
+      setPumpMeta({});
+      setWorkspaceError('');
       setShowAuthScreen(false);
       return;
     }
+    setSelectedFarmId(null);
+    setSelectedFieldId(null);
+    setWorkspaceError('');
+    setVerificationSent(false);
     await signOut(auth);
     setShowAuthScreen(false);
   };
@@ -1091,30 +1178,8 @@ export default function App() {
       unreadNotifications={unreadCount}
       onSignOut={handleSignOut}
     >
-      {/* Google Maps API / Demo Key Quota Banner */}
-      {gmpQuotaExceeded && (
-        <div
-          role="alert"
-          className="mb-4 px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-        >
-          <span>
-            {language === 'kn'
-              ? 'Google Maps ಉಚಿತ ಕೋಟಾ ಮಿತಿ ತಲುಪಿದೆ ಅಥವಾ API ಕೀ ಸಮಸ್ಯೆ ಇದೆ. ಮುಂದುವರಿಯಲು ನಿಮ್ಮ ಸ್ವಂತ Google Maps API ಕೀಯನ್ನು ಬಳಸಿ.'
-              : 'Google Maps demo key quota exceeded or authorization failed. Add your own restricted VITE_GOOGLE_MAPS_API_KEY to continue using the map.'}
-          </span>
-          <a
-            href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-semibold underline whitespace-nowrap shrink-0 text-amber-900"
-          >
-            {language === 'kn' ? 'ಸಹಾಯ ಮಾರ್ಗದರ್ಶಿ' : 'Setup guide'}
-          </a>
-        </div>
-      )}
-
-      {/* First-run starter banner if verified Firebase user has no farms yet */}
-      {!isDemoSandbox && farms.length === 0 && activePage === 'dashboard' && (
+      {/* First-run starter banner if verified Firebase user genuinely has no farms yet */}
+      {!isDemoSandbox && !workspaceError && farms.length === 0 && activePage === 'dashboard' && (
         <div className="mb-6 p-5 rounded-xl bg-[#EEF6F0] border border-[#CFE3D2] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="font-display text-base font-semibold text-[#143D22]">
@@ -1126,13 +1191,39 @@ export default function App() {
                 : t(language, 'starter_unverified_sub')}
             </p>
           </div>
-          {firebaseUser?.emailVerified && (
+          {firebaseUser?.emailVerified ? (
             <button
               onClick={() => void handleCreateStarterFarm()}
               className="px-4 py-2 rounded-lg bg-[#1E5631] text-white text-xs font-medium hover:bg-[#143D22] whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t(language, 'starter_btn')}
             </button>
+          ) : (
+            firebaseUser && (
+              <button
+                disabled={sendingVerification || verificationSent}
+                onClick={() => {
+                  setSendingVerification(true);
+                  void sendEmailVerification(firebaseUser)
+                    .then(() => setVerificationSent(true))
+                    .catch(() => {})
+                    .finally(() => setSendingVerification(false));
+                }}
+                className="px-4 py-2 rounded-lg bg-[#1E5631] text-white text-xs font-medium hover:bg-[#143D22] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {verificationSent
+                  ? language === 'kn'
+                    ? 'ಪರಿಶೀಲನಾ ಇಮೇಲ್ ಕಳುಹಿಸಲಾಗಿದೆ'
+                    : 'Verification email sent'
+                  : sendingVerification
+                    ? language === 'kn'
+                      ? 'ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ...'
+                      : 'Sending...'
+                    : language === 'kn'
+                      ? 'ಪರಿಶೀಲನಾ ಇಮೇಲ್ ಮರುಕಳುಹಿಸಿ'
+                      : 'Resend verification email'}
+              </button>
+            )
           )}
         </div>
       )}
@@ -1146,6 +1237,9 @@ export default function App() {
           farm={selectedFarm}
           field={selectedField}
           fields={fields.filter((f) => !selectedFarm || f.farmId === selectedFarm.id)}
+          workspaceLoading={loadingWorkspace}
+          workspaceError={workspaceError}
+          onRetryWorkspace={firebaseUser ? () => void loadWorkspace(firebaseUser) : undefined}
           onSelectField={setSelectedFieldId}
           currentReading={activeReading}
           sensorOnline={sensorOnline}
@@ -1237,6 +1331,7 @@ export default function App() {
               return;
             }
             const created = await createFarmDoc(ownerId, newFarm);
+            setWorkspaceError('');
             setFarms((prev) => [...prev, created]);
             setSelectedFarmId(created.id);
             void refreshWeather(created.location);
@@ -1262,6 +1357,7 @@ export default function App() {
               return;
             }
             const created = await createFieldDoc(ownerId, newField);
+            setWorkspaceError('');
             setFields((prev) => [...prev, created]);
             setSelectedFieldId(created.id);
           }}
@@ -1269,7 +1365,11 @@ export default function App() {
             if (!isDemoSandbox) {
               await deleteFieldDoc(fieldId);
             }
-            setFields((prev) => prev.filter((f) => f.id !== fieldId));
+            setFields((prev) => {
+              const next = prev.filter((f) => f.id !== fieldId);
+              setSelectedFieldId((curr) => (curr === fieldId ? next[0]?.id || null : curr));
+              return next;
+            });
           }}
         />
       )}

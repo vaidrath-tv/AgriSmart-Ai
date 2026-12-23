@@ -52,7 +52,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "area": { "type": "number" },
         "areaUnit": { "type": "string", "enum": ["acres", "hectares"] },
-        "cropType": { "type": "string", "enum": ["Rice", "Wheat", "Maize", "Tomato", "Sugarcane", "Ragi", "Groundnut", "Vegetables", "Other"] },
+        "cropType": { "type": "string", "enum": ["Rice", "Wheat", "Maize", "Tomato", "Sugarcane", "Ragi", "Coconut", "Groundnut", "Vegetables", "Other"] },
         "soilType": { "type": "string", "enum": ["Sandy", "Clay", "Loamy", "Silty", "Black soil", "Red soil"] },
         "sowingDate": { "type": "string", "maxLength": 32 },
         "growthStage": { "type": "string", "enum": ["Germination", "Vegetative", "Flowering", "Grain Filling", "Maturity"] },
@@ -72,7 +72,7 @@
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "cropType": { "type": "string", "enum": ["Rice", "Wheat", "Maize", "Tomato", "Sugarcane", "Ragi", "Groundnut", "Vegetables", "Other"] },
+        "cropType": { "type": "string", "enum": ["Rice", "Wheat", "Maize", "Tomato", "Sugarcane", "Ragi", "Coconut", "Groundnut", "Vegetables", "Other"] },
         "soilType": { "type": "string", "enum": ["Sandy", "Clay", "Loamy", "Silty", "Black soil", "Red soil"] },
         "targetMoistureMin": { "type": "number" },
         "targetMoistureMax": { "type": "number" },

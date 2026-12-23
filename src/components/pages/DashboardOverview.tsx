@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import {
   CropHealthPlant,
+  DashboardLoadingSkeleton,
   PumpPipeFlow,
   SoilMoistureGauge,
   WaterTankWave,
@@ -111,6 +112,9 @@ interface DashboardOverviewProps {
   onStopPumpNow?: () => void;
   onNavigate: (page: DashboardPage) => void;
   onQuickPumpToggle: () => void;
+  workspaceLoading?: boolean;
+  workspaceError?: string;
+  onRetryWorkspace?: () => void;
 }
 
 function getStatusBadge(language: LanguageCode, level: HealthLevel) {
@@ -220,6 +224,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onStopPumpNow,
   onNavigate,
   onQuickPumpToggle,
+  workspaceLoading = false,
+  workspaceError = '',
+  onRetryWorkspace,
 }) => {
   const isKn = language === 'kn';
   const [chartRange, setChartRange] = useState<ChartRange>('24h');
@@ -321,7 +328,42 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     };
   }, [farm, field, logs]);
 
-  if (!farm || !field) {
+  if (workspaceLoading) {
+    return <DashboardLoadingSkeleton />;
+  }
+
+  if (workspaceError && !farm) {
+    return (
+      <div className="bg-white border border-red-200 rounded-xl p-10 text-center max-w-xl mx-auto my-12">
+        <div className="w-11 h-11 rounded-full bg-red-50 text-red-700 flex items-center justify-center mx-auto mb-3">
+          <AlertTriangle className="w-5 h-5" />
+        </div>
+        <h2 className="font-display text-xl font-semibold text-[#142019] mb-2">
+          {language === 'kn' ? 'ಹೊಲದ ಡೇಟಾ ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ' : 'Unable to load your farm data'}
+        </h2>
+        <p className="text-sm text-[#5E7064] mb-6 leading-relaxed">{workspaceError}</p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {onRetryWorkspace && (
+            <button
+              onClick={onRetryWorkspace}
+              className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] transition-colors inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              {language === 'kn' ? 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ' : 'Retry'}
+            </button>
+          )}
+          <button
+            onClick={() => onNavigate('farm')}
+            className="min-h-[44px] px-5 py-2.5 rounded-lg border border-[#DCE5DA] text-[#2C3E32] text-sm font-medium hover:bg-[#F6F8F5] transition-colors cursor-pointer"
+          >
+            {language === 'kn' ? 'ನನ್ನ ಹೊಲ ತೆರೆಯಿರಿ' : 'Open My Farm'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!farm) {
     return (
       <div className="bg-white border border-[#DCE5DA] rounded-xl p-10 text-center max-w-xl mx-auto my-12">
         <h2 className="font-display text-2xl font-semibold text-[#142019] mb-2">
@@ -336,6 +378,41 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         >
           {t(language, 'dash_empty_btn')}
         </button>
+      </div>
+    );
+  }
+
+  if (!field) {
+    return (
+      <div className="bg-white border border-[#DCE5DA] rounded-xl p-10 text-center max-w-xl mx-auto my-12">
+        <h2 className="font-display text-2xl font-semibold text-[#142019] mb-2">
+          {language === 'kn'
+            ? `${farm.name} ಗಾಗಿ ನಿಮ್ಮ ಮೊದಲ ತಾಕು ಸೇರಿಸಿ`
+            : `Add your first field for ${farm.name}`}
+        </h2>
+        <p className="text-sm text-[#5E7064] mb-6 leading-relaxed">
+          {workspaceError
+            ? workspaceError
+            : language === 'kn'
+              ? 'ನಿಮ್ಮ ಹೊಲ ಉಳಿಸಲಾಗಿದೆ. ಈಗ ಬೆಳೆ, ಮಣ್ಣು ಮತ್ತು ತೇವಾಂಶ ಗುರಿಗಳೊಂದಿಗೆ ಕನಿಷ್ಠ ಒಂದು ತಾಕು ಸೇರಿಸಿ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್ ಪ್ರಾರಂಭಿಸಿ.'
+              : 'Your farm is saved. Add at least one field plot with crop and soil details to start seeing readings and irrigation advice.'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            onClick={() => onNavigate('farm')}
+            className="min-h-[46px] px-5 py-2.5 rounded-lg bg-[#1E5631] text-white text-sm font-medium hover:bg-[#143D22] transition-colors cursor-pointer"
+          >
+            {language === 'kn' ? 'ತಾಕು ಸೇರಿಸಿ' : 'Add field in My Farm'}
+          </button>
+          {workspaceError && onRetryWorkspace && (
+            <button
+              onClick={onRetryWorkspace}
+              className="min-h-[46px] px-5 py-2.5 rounded-lg border border-[#DCE5DA] text-[#2C3E32] text-sm font-medium hover:bg-[#F6F8F5] transition-colors cursor-pointer"
+            >
+              {language === 'kn' ? 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ' : 'Retry'}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
