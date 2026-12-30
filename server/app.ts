@@ -16,6 +16,7 @@ import {
   type CommandLanguage,
   type ServerDeviceSafetySnapshot,
 } from './irrigationSafety.js';
+import { getDbHealth, initDb, saveAiChat, saveSensorReading } from './db.js';
 
 dotenv.config();
 
@@ -58,7 +59,10 @@ const DEVICE_TOKEN_PEPPER: string = (() => {
     .digest('hex');
 })();
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+function getGeminiModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+}
 const MAX_DEVICES_PER_USER = parsePositiveInt(process.env.MAX_DEVICES_PER_USER, 10);
 const MAX_DEVICES_PER_SANDBOX = 2;
 const MAX_AI_CALLS_PER_SANDBOX_HOUR = 5;
@@ -945,6 +949,7 @@ export function attachFinalErrorHandler(app: Express): void {
 
 export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Express {
   ensureSweeperStarted();
+  void initDb();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1045,28 +1050,33 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
   );
 
   // 3. CORS for cross-network browser / mobile / Vercel deployment access
+  const normalizeOrigin = (value: string) => value.trim().replace(/\/+$/, '');
+
   const configuredOrigins = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+    .map(normalizeOrigin)
+    .filter((s) => Boolean(s) && s !== '*');
 
   const vercelOrigins = [
     process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
     process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
       : '',
-  ].filter(Boolean);
+  ]
+    .map(normalizeOrigin)
+    .filter(Boolean);
 
   app.use((req, res, next) => {
-    const origin = req.header('origin');
+    const rawOrigin = req.header('origin');
+    const origin = rawOrigin ? normalizeOrigin(rawOrigin) : '';
     const host = req.header('host') || '';
-    const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+    const appUrl = normalizeOrigin(process.env.APP_URL || '');
 
     const isSameHostOrigin =
       Boolean(origin) &&
       (() => {
         try {
-          return new URL(origin!).host === host;
+          return new URL(origin).host === host;
         } catch {
           return false;
         }
@@ -1077,17 +1087,16 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
       isSameHostOrigin ||
       (Boolean(appUrl) && origin === appUrl) ||
       vercelOrigins.includes(origin) ||
-      configuredOrigins.includes(origin) ||
-      configuredOrigins.includes('*');
+      configuredOrigins.includes(origin);
 
     if (origin && isAllowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Origin', rawOrigin!);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Authorization,Content-Type,X-Device-Token,X-Device-Id,X-Demo-Session'
+        'Authorization,Content-Type,X-Device-Token,X-Device-Id,X-Demo-Session,Accept-Language'
       );
     }
 
@@ -1170,10 +1179,16 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
       time: new Date().toISOString(),
     };
     if (!IS_PROD) {
-      payload.geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
-      payload.persistence = 'memory';
+      payload.geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
+      payload.geminiModel = getGeminiModel();
+      payload.persistence = process.env.DATABASE_URL?.trim() ? 'postgres+memory' : 'memory';
     }
     res.json(payload);
+  });
+
+  app.get('/api/db-health', async (_req, res) => {
+    const status = await getDbHealth();
+    return res.status(status === 'error' ? 503 : 200).json({ status });
   });
 
   app.post('/api/demo/session', demoSessionLimiter, (_req, res) => {
@@ -1261,28 +1276,45 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
   // ============================================================
 
   const getGeminiClient = () => {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) return null;
-    return new GoogleGenAI({ apiKey });
+    return new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
   };
+
+  function sanitizeGeminiErrorMessage(err: unknown): string {
+    let message = err instanceof Error ? err.message : String(err || 'Unknown Gemini error');
+    const configuredKey = process.env.GEMINI_API_KEY?.trim();
+    if (configuredKey && configuredKey.length >= 6) {
+      message = message.split(configuredKey).join('[redacted-key]');
+    }
+    return message
+      .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted-key]')
+      .replace(/key=[0-9A-Za-z_-]{10,}/gi, 'key=[redacted-key]')
+      .slice(0, 500);
+  }
 
   async function callGeminiWithTimeout(
     ai: GoogleGenAI,
     contents: string,
     systemInstruction: string
-  ): Promise<string> {
+  ): Promise<{ text: string; model: string }> {
+    const model = getGeminiModel();
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents,
-          config: {
-            systemInstruction,
-            abortSignal: controller.signal,
+      const interaction = await Promise.race([
+        ai.interactions.create(
+          {
+            model,
+            input: contents,
+            system_instruction: systemInstruction,
+            store: false,
           },
-        }),
+          { signal: controller.signal }
+        ),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();
@@ -1292,7 +1324,7 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
           }, AI_TIMEOUT_MS);
         }),
       ]);
-      return response.text || '';
+      return { text: interaction.output_text || '', model };
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -1305,15 +1337,19 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
     err: any,
     lang: CommandLanguage
   ) {
+    const model = getGeminiModel();
     const errName = typeof err?.name === 'string' ? err.name : 'UnknownError';
     const status = Number(err?.status || err?.code || 0);
+    const errorMessage = sanitizeGeminiErrorMessage(err);
     console.error(
       JSON.stringify({
         time: new Date().toISOString(),
         requestId: req.requestId,
         route,
+        model,
         errName,
         upstreamStatus: status || undefined,
+        message: errorMessage,
       })
     );
 
@@ -1410,8 +1446,8 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
     ].join('\n');
 
     try {
-      const text = await callGeminiWithTimeout(ai, contents, systemInstruction);
-      return res.json({ explanation: text, model: GEMINI_MODEL });
+      const { text, model } = await callGeminiWithTimeout(ai, contents, systemInstruction);
+      return res.json({ explanation: text, model });
     } catch (err) {
       return handleGeminiError(req, res, '/api/ai/explain', err, lang);
     }
@@ -1513,7 +1549,13 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
       .join('\n\n');
 
     try {
-      const text = await callGeminiWithTimeout(ai, contents, systemInstruction);
+      const { text } = await callGeminiWithTimeout(ai, contents, systemInstruction);
+      await saveAiChat({
+        userId: req.farmerUser?.uid || 'anonymous',
+        language: lang,
+        question: message.trim(),
+        answer: text,
+      });
       return res.json({ reply: text });
     } catch (err) {
       return handleGeminiError(req, res, '/api/ai/chat', err, lang);
@@ -1732,7 +1774,7 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
   // 5. ESP32 HARDWARE TELEMETRY INGESTION & HEARTBEAT
   // ============================================================
 
-  app.post('/api/iot/sensors', iotIngestIpLimiter, requireDeviceAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/iot/sensors', iotIngestIpLimiter, requireDeviceAuth, async (req: AuthenticatedRequest, res) => {
     const lang = resolveReqLang(req);
     const device = req.authenticatedDevice!;
     const body = req.body || {};
@@ -1836,6 +1878,12 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
     list.push(reading);
     if (list.length > 200) list.splice(0, list.length - 200);
     telemetryStore.set(device.deviceId, list);
+
+    await saveSensorReading({
+      deviceId: device.deviceId,
+      ownerId: device.ownerId,
+      data: reading as unknown as Record<string, unknown>,
+    });
 
     return res.status(201).json({
       accepted: true,
