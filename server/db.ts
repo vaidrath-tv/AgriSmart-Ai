@@ -97,11 +97,31 @@ function shouldUseSsl(connectionString: string): boolean {
   }
 }
 
+function normalizeDatabaseUrl(connectionString: string): string {
+  try {
+    const parsed = new URL(connectionString);
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    const hasLibpqCompat = parsed.searchParams.get('uselibpqcompat')?.toLowerCase() === 'true';
+
+    // Upgrade deprecated sslmode aliases to explicit verify-full so pg-connection-string
+    // does not emit a SECURITY WARNING on startup (Neon & Render Postgres support verify-full).
+    if (!hasLibpqCompat && (sslMode === 'prefer' || sslMode === 'require' || sslMode === 'verify-ca')) {
+      parsed.searchParams.set('sslmode', 'verify-full');
+      return parsed.toString();
+    }
+    return connectionString;
+  } catch {
+    return connectionString;
+  }
+}
+
 function getPool(): Pool | null {
-  const connectionString = getDatabaseUrl();
-  if (!connectionString) {
+  const rawConnectionString = getDatabaseUrl();
+  if (!rawConnectionString) {
     return null;
   }
+
+  const connectionString = normalizeDatabaseUrl(rawConnectionString);
 
   if (pool && poolConnectionString === connectionString) {
     return pool;
@@ -115,9 +135,17 @@ function getPool(): Pool | null {
   }
 
   const useSsl = shouldUseSsl(connectionString);
+  const customCa = process.env.PGSSLROOTCERT?.trim();
+  const sslConfig = useSsl
+    ? {
+        rejectUnauthorized: true,
+        ...(customCa ? { ca: customCa.replace(/\\n/g, '\n') } : {}),
+      }
+    : undefined;
+
   const nextPool = new Pool({
     connectionString,
-    ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+    ...(sslConfig ? { ssl: sslConfig } : {}),
     max: IS_VERCEL ? 3 : 10,
     idleTimeoutMillis: IS_VERCEL ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
