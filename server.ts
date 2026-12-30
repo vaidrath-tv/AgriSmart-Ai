@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { attachFinalErrorHandler, createApiApp } from './server/app.ts';
+import { initDb } from './server/db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +11,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 async function startStandaloneServer() {
   const app = createApiApp({ attachErrorHandler: false });
+  void initDb();
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

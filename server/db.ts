@@ -18,21 +18,58 @@ export interface SensorReadingRecordInput {
   data: Record<string, unknown>;
 }
 
+const IS_VERCEL = process.env.VERCEL === '1';
+
 let pool: Pool | null = null;
 let poolConnectionString = '';
 let schemaInitialized = false;
 let schemaInitPromise: Promise<void> | null = null;
 
-function sanitizeDbError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err || 'Unknown database error');
-  return raw
-    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[redacted-database-url]')
-    .replace(/password\s*=\s*[^\s,;]+/gi, 'password=[redacted]')
-    .slice(0, 400);
-}
-
 function getDatabaseUrl(): string {
   return (process.env.DATABASE_URL || '').trim();
+}
+
+function sanitizeDbError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  let raw = err instanceof Error ? err.message : String(err || 'Unknown database error');
+
+  const causeMsg =
+    typeof err === 'object' &&
+    err !== null &&
+    'cause' in err &&
+    (err as { cause?: unknown }).cause instanceof Error
+      ? ((err as { cause: Error }).cause.message || '')
+      : '';
+  if (causeMsg && !raw.includes(causeMsg)) {
+    raw = `${raw} (${causeMsg})`;
+  }
+
+  const dbUrl = getDatabaseUrl();
+  if (dbUrl) {
+    raw = raw.split(dbUrl).join('[redacted-database-url]');
+    try {
+      const parsed = new URL(dbUrl);
+      if (parsed.password) {
+        raw = raw.split(parsed.password).join('[redacted]');
+        const decoded = decodeURIComponent(parsed.password);
+        if (decoded && decoded !== parsed.password) {
+          raw = raw.split(decoded).join('[redacted]');
+        }
+      }
+    } catch {
+      // Ignore URL parse failures
+    }
+  }
+
+  const cleaned = raw
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[redacted-database-url]')
+    .replace(/password\s*=\s*[^\s,;]+/gi, 'password=[redacted]')
+    .slice(0, 500);
+
+  return code ? `[${code}] ${cleaned}` : cleaned;
 }
 
 function shouldUseSsl(connectionString: string): boolean {
@@ -56,7 +93,7 @@ function shouldUseSsl(connectionString: string): boolean {
     }
     return true;
   } catch {
-    return process.env.NODE_ENV === 'production';
+    return process.env.NODE_ENV === 'production' || IS_VERCEL;
   }
 }
 
@@ -81,8 +118,8 @@ function getPool(): Pool | null {
   const nextPool = new Pool({
     connectionString,
     ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
-    max: 10,
-    idleTimeoutMillis: 30_000,
+    max: IS_VERCEL ? 3 : 10,
+    idleTimeoutMillis: IS_VERCEL ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
   });
 

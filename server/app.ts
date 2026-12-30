@@ -16,7 +16,7 @@ import {
   type CommandLanguage,
   type ServerDeviceSafetySnapshot,
 } from './irrigationSafety.js';
-import { getDbHealth, initDb, saveAiChat, saveSensorReading } from './db.js';
+import { getDbHealth, saveAiChat, saveSensorReading } from './db.js';
 
 dotenv.config();
 
@@ -840,6 +840,113 @@ function checkAiRateLimits(req: AuthenticatedRequest, res: Response, next: NextF
 // WEATHER HELPER (Open-Meteo + 10-min cache + in-flight dedupe)
 // ============================================================
 
+class OpenMeteoError extends Error {
+  stage: 'geocoding' | 'forecast';
+  status: number | null;
+
+  constructor(message: string, stage: 'geocoding' | 'forecast', status: number | null = null) {
+    super(message);
+    this.name = 'OpenMeteoError';
+    this.stage = stage;
+    this.status = status;
+  }
+}
+
+async function fetchOpenMeteoJson(
+  url: string,
+  stage: 'geocoding' | 'forecast'
+): Promise<any> {
+  const maxAttempts = 2; // Initial request + 1 retry
+  let lastError: OpenMeteoError | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5_000),
+      });
+
+      if (!response.ok) {
+        lastError = new OpenMeteoError(
+          `Open-Meteo ${stage} request failed with HTTP ${response.status} ${response.statusText || ''}`.trim(),
+          stage,
+          response.status
+        );
+      } else {
+        return await response.json();
+      }
+    } catch (err) {
+      const baseMessage = err instanceof Error ? err.message : String(err || 'Unknown fetch error');
+      const causeMsg =
+        typeof err === 'object' &&
+        err !== null &&
+        'cause' in err &&
+        (err as { cause?: unknown }).cause instanceof Error
+          ? ((err as { cause: Error }).cause.message || '')
+          : '';
+      const fullMessage = causeMsg && !baseMessage.includes(causeMsg)
+        ? `${baseMessage} (${causeMsg})`
+        : baseMessage;
+      lastError = new OpenMeteoError(
+        `Open-Meteo ${stage} request error: ${fullMessage}`,
+        stage,
+        null
+      );
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  throw lastError ?? new OpenMeteoError(`Open-Meteo ${stage} request failed`, stage, null);
+}
+
+function buildSampleFallbackWeather(
+  locationName: string,
+  latParam: number | null,
+  lonParam: number | null,
+  lang: 'en' | 'kn'
+): Record<string, unknown> {
+  const today = new Date();
+  const daily = Array.from({ length: 5 }, (_, idx) => {
+    const d = new Date(today.getTime() + idx * 86400_000);
+    return {
+      date: d.toISOString().slice(0, 10),
+      weatherCode: idx === 2 ? 61 : idx === 3 ? 3 : 1,
+      tempMax: 32 - (idx === 2 ? 3 : 0),
+      tempMin: 21,
+      precipitationSumMm: idx === 2 ? 8.4 : idx === 3 ? 1.2 : 0,
+      precipitationProbabilityMax: idx === 2 ? 75 : idx === 3 ? 35 : 15,
+      windSpeedMaxKmh: 12 + idx * 2,
+    };
+  });
+
+  const baseName = locationName || 'Mysuru, Karnataka';
+  return {
+    source: 'SAMPLE_FALLBACK',
+    isSampleData: true,
+    locationName: `${baseName} (Sample Fallback)`,
+    latitude: latParam ?? 12.2958,
+    longitude: lonParam ?? 76.6394,
+    fetchedAt: today.toISOString(),
+    notice: localized(
+      lang,
+      'Live weather is temporarily unavailable. Showing sample fallback data (not live).',
+      'ನೇರ ಹವಾಮಾನ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಮಾದರಿ ಹವಾಮಾನ ಮಾಹಿತಿ ತೋರಿಸಲಾಗುತ್ತಿದೆ (ನೇರ ಮಾಹಿತಿ ಅಲ್ಲ).'
+    ),
+    current: {
+      temperatureC: 30.2,
+      humidityPct: 58,
+      precipitationMm: 0,
+      windSpeedKmh: 11.4,
+      weatherCode: 1,
+      precipitationProbabilityPct: 20,
+    },
+    daily,
+  };
+}
+
 async function fetchOpenMeteoWeather(
   locationRaw: string,
   latParam: number | null,
@@ -850,11 +957,11 @@ async function fetchOpenMeteoWeather(
   let resolvedName = locationRaw;
 
   if (lat === null || lon === null) {
-    const geoRes = await fetch(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(locationRaw)}&count=1&language=en&format=json`,
-      { signal: AbortSignal.timeout(8_000) }
-    );
-    const geoJson = (await geoRes.json()) as any;
+    const primarySearchName = locationRaw.split(',')[0].trim() || locationRaw.trim() || 'Mysuru';
+    const geoUrl =
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(primarySearchName)}` +
+      `&count=1&language=en&format=json`;
+    const geoJson = await fetchOpenMeteoJson(geoUrl, 'geocoding');
     if (geoJson.results && geoJson.results.length > 0) {
       const hit = geoJson.results[0];
       lat = hit.latitude;
@@ -873,11 +980,7 @@ async function fetchOpenMeteoWeather(
     `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max` +
     `&timezone=auto&forecast_days=5`;
 
-  const weatherRes = await fetch(forecastUrl, { signal: AbortSignal.timeout(8_000) });
-  if (!weatherRes.ok) {
-    throw new Error(`Open-Meteo HTTP ${weatherRes.status}`);
-  }
-  const weatherJson = (await weatherRes.json()) as any;
+  const weatherJson = await fetchOpenMeteoJson(forecastUrl, 'forecast');
 
   return {
     source: 'OPEN_METEO_LIVE',
@@ -949,7 +1052,6 @@ export function attachFinalErrorHandler(app: Express): void {
 
 export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Express {
   ensureSweeperStarted();
-  void initDb();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1191,6 +1293,16 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
     return res.status(status === 'error' ? 503 : 200).json({ status });
   });
 
+  app.get('/api/status', async (_req, res) => {
+    const database = await getDbHealth();
+    return res.status(200).json({
+      DATABASE_URL: Boolean(process.env.DATABASE_URL?.trim()),
+      GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      SESSION_SECRET: Boolean(process.env.SESSION_SECRET?.trim()),
+      database,
+    });
+  });
+
   app.post('/api/demo/session', demoSessionLimiter, (_req, res) => {
     const session = issueSignedDemoSession();
     res.status(201).json({
@@ -1204,15 +1316,16 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
   // 2. WEATHER API PROXY (Open-Meteo + Cache + In-Flight Dedupe)
   // ============================================================
 
-  app.get('/api/weather', weatherLimiter, async (req, res) => {
+  app.get('/api/weather', weatherLimiter, async (req: AuthenticatedRequest, res) => {
     const lang = resolveReqLang(req);
+    const location = String(req.query.location || 'Mysuru, Karnataka').trim().slice(0, 100);
+    let latParam: number | null = null;
+    let lonParam: number | null = null;
+
     try {
-      const location = String(req.query.location || 'Mysuru, Karnataka').trim().slice(0, 100);
       const latRaw = req.query.lat !== undefined ? Number(req.query.lat) : null;
       const lonRaw = req.query.lon !== undefined ? Number(req.query.lon) : null;
 
-      let latParam: number | null = null;
-      let lonParam: number | null = null;
       if (latRaw !== null && lonRaw !== null) {
         if (
           !Number.isFinite(latRaw) ||
@@ -1260,14 +1373,35 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
 
       const data = await inFlight;
       return res.json(data);
-    } catch {
-      return res.status(502).json({
-        error: localized(
-          lang,
-          'Live weather service is temporarily unreachable. Using fallback farm conditions.',
-          'ಹವಾಮಾನ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ.'
-        ),
-      });
+    } catch (err) {
+      const openMeteoStatus = err instanceof OpenMeteoError ? err.status : null;
+      const stage = err instanceof OpenMeteoError ? err.stage : 'unknown';
+      const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown weather error');
+      const causeMsg =
+        typeof err === 'object' &&
+        err !== null &&
+        'cause' in err &&
+        (err as { cause?: unknown }).cause instanceof Error
+          ? ((err as { cause: Error }).cause.message || '')
+          : '';
+      const errorMessage = (causeMsg && !rawMessage.includes(causeMsg)
+        ? `${rawMessage} (${causeMsg})`
+        : rawMessage
+      ).slice(0, 500);
+
+      console.error(
+        JSON.stringify({
+          time: new Date().toISOString(),
+          requestId: req.requestId,
+          route: '/api/weather',
+          location,
+          stage,
+          openMeteoStatus,
+          message: errorMessage,
+        })
+      );
+
+      return res.status(200).json(buildSampleFallbackWeather(location, latParam, lonParam, lang));
     }
   });
 
@@ -1286,13 +1420,37 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
 
   function sanitizeGeminiErrorMessage(err: unknown): string {
     let message = err instanceof Error ? err.message : String(err || 'Unknown Gemini error');
-    const configuredKey = process.env.GEMINI_API_KEY?.trim();
-    if (configuredKey && configuredKey.length >= 6) {
-      message = message.split(configuredKey).join('[redacted-key]');
+    const nestedErrorMsg =
+      typeof err === 'object' &&
+      err !== null &&
+      'error' in err &&
+      typeof (err as { error?: { message?: unknown } }).error?.message === 'string'
+        ? (err as { error: { message: string } }).error.message
+        : '';
+    if (nestedErrorMsg && !message.includes(nestedErrorMsg)) {
+      message = `${message} (${nestedErrorMsg})`;
+    }
+    const causeMsg =
+      typeof err === 'object' &&
+      err !== null &&
+      'cause' in err &&
+      (err as { cause?: unknown }).cause instanceof Error
+        ? (err as { cause: Error }).cause.message
+        : '';
+    if (causeMsg && !message.includes(causeMsg)) {
+      message = `${message} (${causeMsg})`;
+    }
+    for (const secretName of ['GEMINI_API_KEY', 'SESSION_SECRET', 'DATABASE_URL'] as const) {
+      const secretVal = process.env[secretName]?.trim();
+      if (secretVal && secretVal.length >= 6) {
+        message = message.split(secretVal).join('[redacted]');
+      }
     }
     return message
       .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted-key]')
       .replace(/key=[0-9A-Za-z_-]{10,}/gi, 'key=[redacted-key]')
+      .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[redacted-database-url]')
+      .replace(/password\s*=\s*[^\s,;]+/gi, 'password=[redacted]')
       .slice(0, 500);
   }
 
@@ -1418,6 +1576,15 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
 
     const ai = getGeminiClient();
     if (!ai) {
+      console.error(
+        JSON.stringify({
+          time: new Date().toISOString(),
+          requestId: req.requestId,
+          route: '/api/ai/explain',
+          model: getGeminiModel(),
+          message: 'GEMINI_API_KEY is not configured on the server.',
+        })
+      );
       return res.status(503).json({
         error: localized(
           lang,
@@ -1510,6 +1677,15 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
 
     const ai = getGeminiClient();
     if (!ai) {
+      console.error(
+        JSON.stringify({
+          time: new Date().toISOString(),
+          requestId: req.requestId,
+          route: '/api/ai/chat',
+          model: getGeminiModel(),
+          message: 'GEMINI_API_KEY is not configured on the server.',
+        })
+      );
       return res.status(503).json({
         error: localized(
           lang,
