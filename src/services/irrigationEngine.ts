@@ -7,6 +7,11 @@ import {
   SensorReading,
   WeatherData,
 } from '../types';
+import {
+  areaToSquareMeters,
+  calculateDailyWaterRequirement,
+  IRRIGATION_EFFICIENCY_PRESETS,
+} from './waterRequirement';
 
 export type MoistureBandStatus = 'DRY' | 'BELOW_TARGET' | 'OPTIMAL' | 'ABOVE_TARGET';
 
@@ -47,9 +52,24 @@ export function evaluateIrrigationDecision(
   const stageText = stageLabel(language, field.growthStage);
 
   const weatherAvailable = Boolean(weather && weather.source === 'OPEN_METEO_LIVE');
-  const rainProb = weather
-    ? weather.current.precipitationProbabilityPct
-    : reading?.rainfallProbability ?? 0;
+  const todayForecast = weatherAvailable ? weather?.daily?.[0] ?? null : null;
+  const rainProbRaw = weatherAvailable
+    ? weather?.current.precipitationProbabilityPct ?? todayForecast?.precipitationProbabilityMax ?? null
+    : reading?.rainfallProbability ?? null;
+  const rainProb = rainProbRaw ?? 0;
+
+  // Compute FAO-56 daily water demand whenever live Open-Meteo ET0 is present
+  const fao56Daily =
+    todayForecast && todayForecast.et0Mm !== null
+      ? calculateDailyWaterRequirement({
+          et0Mm: todayForecast.et0Mm,
+          precipitationMm: todayForecast.precipitationSumMm,
+          cropType: field.cropType,
+          growthStage: field.growthStage,
+          fieldAreaSqm: areaToSquareMeters(field.area, field.areaUnit),
+          irrigationEfficiency: IRRIGATION_EFFICIENCY_PRESETS.DRIP,
+        })
+      : null;
 
   // Guard 1: Missing, offline, stale, or faulty sensor readings
   if (!reading || !sensorOnline || isStale || reading.sensorFault) {
@@ -119,6 +139,7 @@ export function evaluateIrrigationDecision(
       targetMoistureMin: field.targetMoistureMin,
       rainfallProbability: rainProb,
       tankLevelAtDecision: reading?.waterTankLevel ?? 0,
+      fao56Daily,
     };
   }
 
@@ -157,13 +178,32 @@ export function evaluateIrrigationDecision(
       label: isKn
         ? weatherAvailable
           ? 'ಮಳೆ ಮುನ್ಸೂಚನೆ (ನೇರ)'
-          : 'ಮಳೆ ಮುನ್ಸೂಚನೆ (ಮಾದರಿ)'
+          : 'ಮಳೆ ಮುನ್ಸೂಚನೆ (ಲಭ್ಯವಿಲ್ಲ)'
         : weatherAvailable
           ? 'Rainfall Forecast (Live)'
-          : 'Rainfall Forecast (Sample/Sim)',
-      value: isKn ? `${Math.round(rainProb)}% ಸಾಧ್ಯತೆ` : `${Math.round(rainProb)}% chance`,
-      impact: rainProb >= 65 ? 'warning' : 'neutral',
+          : 'Rainfall Forecast (Unavailable)',
+      value:
+        rainProbRaw === null
+          ? isKn
+            ? 'ಮಾಹಿತಿ ಇಲ್ಲ'
+            : 'No data'
+          : isKn
+            ? `${Math.round(rainProbRaw)}% ಸಾಧ್ಯತೆ`
+            : `${Math.round(rainProbRaw)}% chance`,
+      impact: rainProbRaw !== null && rainProbRaw >= 65 ? 'warning' : 'neutral',
     },
+    ...(fao56Daily && fao56Daily.etcMm !== null
+      ? [
+          {
+            label: isKn ? 'FAO-56 ದೈನಂದಿನ ನೀರಿನ ಅಗತ್ಯ (ETc)' : 'FAO-56 Daily Demand (ETc)',
+            value:
+              fao56Daily.recommendedLiters !== null
+                ? `${fao56Daily.etcMm.toFixed(1)} mm · ${formatNum(language, fao56Daily.recommendedLiters)} ${isKn ? 'ಲೀ/ದಿನ' : 'L/day'}`
+                : `${fao56Daily.etcMm.toFixed(1)} mm (ET₀ ${fao56Daily.et0Mm?.toFixed(1)} × Kc ${fao56Daily.kc})`,
+            impact: 'neutral' as const,
+          },
+        ]
+      : []),
     {
       label: isKn ? 'ತಾಪಮಾನ ಮತ್ತು ಆರ್ದ್ರತೆ' : 'Temperature & Humidity',
       value: `${temp.toFixed(1)}°C / ${humidity.toFixed(0)}%`,
@@ -196,6 +236,7 @@ export function evaluateIrrigationDecision(
       targetMoistureMin: field.targetMoistureMin,
       rainfallProbability: rainProb,
       tankLevelAtDecision: tankLevel,
+      fao56Daily,
     };
   }
 
@@ -220,6 +261,7 @@ export function evaluateIrrigationDecision(
       targetMoistureMin: field.targetMoistureMin,
       rainfallProbability: rainProb,
       tankLevelAtDecision: tankLevel,
+      fao56Daily,
     };
   }
 
@@ -243,6 +285,7 @@ export function evaluateIrrigationDecision(
       targetMoistureMin: field.targetMoistureMin,
       rainfallProbability: rainProb,
       tankLevelAtDecision: tankLevel,
+      fao56Daily,
     };
   }
 
@@ -291,6 +334,7 @@ export function evaluateIrrigationDecision(
     targetMoistureMin: field.targetMoistureMin,
     rainfallProbability: rainProb,
     tankLevelAtDecision: tankLevel,
+    fao56Daily,
   };
 }
 

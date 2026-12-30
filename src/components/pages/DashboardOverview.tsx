@@ -451,13 +451,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
   // Weather rain guidance
   const rainChanceNow = weather
-    ? Math.round(weather.current.precipitationProbabilityPct)
+    ? weather.current.precipitationProbabilityPct !== null
+      ? Math.round(weather.current.precipitationProbabilityPct)
+      : null
     : currentReading
       ? Math.round(currentReading.rainfallProbability)
       : null;
-  const upcomingRainMax = weather?.daily
-    ? Math.max(0, ...weather.daily.slice(0, 2).map((d) => Math.round(d.precipitationProbabilityMax)))
-    : rainChanceNow;
+  const upcomingRainProbs = weather?.daily
+    ? weather.daily
+        .slice(0, 2)
+        .map((d) => d.precipitationProbabilityMax)
+        .filter((v): v is number => v !== null && Number.isFinite(v))
+        .map((v) => Math.round(v))
+    : [];
+  const upcomingRainMax =
+    upcomingRainProbs.length > 0 ? Math.max(...upcomingRainProbs) : rainChanceNow;
   const rainExpectedSoon = (upcomingRainMax ?? 0) >= 60;
 
   // Categorized Alerts Panel status
@@ -1077,9 +1085,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       ? isKn
                         ? `ಮಳೆ ಸಾಧ್ಯತೆ ${upcomingRainMax}% — ಈಗ ನೀರಾವರಿ ಬಿಡಿ`
                         : `Rain expected (${upcomingRainMax}% chance) — Skip irrigation`
-                      : isKn
-                        ? `ಇಂದು ಮಳೆ ಸಾಧ್ಯತೆ: ${rainChanceNow ?? 0}%`
-                        : `Low rain chance today (${rainChanceNow ?? 0}%)`}
+                      : rainChanceNow === null
+                        ? isKn
+                          ? 'ಇಂದಿನ ಮಳೆ ಸಾಧ್ಯತೆ: ಮಾಹಿತಿ ಇಲ್ಲ'
+                          : 'Rain chance today: No data'
+                        : isKn
+                          ? `ಇಂದು ಮಳೆ ಸಾಧ್ಯತೆ: ${rainChanceNow}%`
+                          : `Low rain chance today (${rainChanceNow}%)`}
                   </p>
                   <p className="text-xs opacity-85 mt-0.5">
                     {rainExpectedSoon
@@ -1111,21 +1123,39 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                           })}
                     </p>
                     <p className="font-mono text-sm font-bold text-[#142019] tabular-nums">
-                      {Math.round(day.tempMax)}° / {Math.round(day.tempMin)}°
+                      {day.tempMax !== null ? `${Math.round(day.tempMax)}°` : '—'} /{' '}
+                      {day.tempMin !== null ? `${Math.round(day.tempMin)}°` : '—'}
                     </p>
                     <p
                       className={`text-xs font-semibold tabular-nums ${
-                        day.precipitationProbabilityMax >= 60 ? 'text-sky-700' : 'text-[#5E7064]'
+                        (day.precipitationProbabilityMax ?? 0) >= 60
+                          ? 'text-sky-700'
+                          : 'text-[#5E7064]'
                       }`}
                     >
-                      {Math.round(day.precipitationProbabilityMax)}% {isKn ? 'ಮಳೆ' : 'rain'}
+                      {day.precipitationProbabilityMax !== null
+                        ? `${Math.round(day.precipitationProbabilityMax)}% ${isKn ? 'ಮಳೆ' : 'rain'}`
+                        : '—'}
                     </p>
                     <p className="text-[11px] font-mono text-[#5E7064] tabular-nums">
-                      {day.precipitationSumMm.toFixed(1)} mm
+                      {day.precipitationSumMm !== null
+                        ? `${day.precipitationSumMm.toFixed(1)} mm`
+                        : '—'}
                     </p>
                   </div>
                 ))}
               </div>
+              <p className="text-[11px] text-[#6E7F74] text-right mt-2">
+                <a
+                  href="https://open-meteo.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:underline hover:text-[#1E5631]"
+                >
+                  Weather data by Open-Meteo.com
+                </a>{' '}
+                (CC BY 4.0)
+              </p>
             </>
           )}
         </div>

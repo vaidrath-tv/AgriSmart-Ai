@@ -840,42 +840,90 @@ function checkAiRateLimits(req: AuthenticatedRequest, res: Response, next: NextF
 // WEATHER HELPER (Open-Meteo + 10-min cache + in-flight dedupe)
 // ============================================================
 
+const geocodeCache = new Map<string, { expiresAtMs: number; data: Record<string, unknown> }>();
+
 class OpenMeteoError extends Error {
   stage: 'geocoding' | 'forecast';
   status: number | null;
+  code: 'NOT_FOUND' | 'RATE_LIMITED' | 'TIMEOUT' | 'UPSTREAM_ERROR';
 
-  constructor(message: string, stage: 'geocoding' | 'forecast', status: number | null = null) {
+  constructor(
+    message: string,
+    stage: 'geocoding' | 'forecast',
+    status: number | null = null,
+    code: 'NOT_FOUND' | 'RATE_LIMITED' | 'TIMEOUT' | 'UPSTREAM_ERROR' = 'UPSTREAM_ERROR'
+  ) {
     super(message);
     this.name = 'OpenMeteoError';
     this.stage = stage;
     this.status = status;
+    this.code = code;
   }
+}
+
+function asFiniteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 async function fetchOpenMeteoJson(
   url: string,
   stage: 'geocoding' | 'forecast'
 ): Promise<any> {
-  const maxAttempts = 2; // Initial request + 1 retry
+  const maxAttempts = 2; // Initial request + 1 retry for transient failures
   let lastError: OpenMeteoError | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       const response = await fetch(url, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(8_000),
       });
 
-      if (!response.ok) {
+      let json: any = null;
+      try {
+        json = await response.json();
+      } catch {
+        json = null;
+      }
+
+      if (json && json.error === true) {
+        const reason = typeof json.reason === 'string' ? json.reason : `Open-Meteo ${stage} error`;
+        const isRateLimit = response.status === 429 || /limit|rate/i.test(reason);
+        lastError = new OpenMeteoError(
+          reason,
+          stage,
+          isRateLimit ? 429 : response.status || 502,
+          isRateLimit ? 'RATE_LIMITED' : 'UPSTREAM_ERROR'
+        );
+        if (isRateLimit) {
+          throw lastError; // Do not retry rate-limit responses
+        }
+      } else if (!response.ok) {
+        const isRateLimit = response.status === 429;
         lastError = new OpenMeteoError(
           `Open-Meteo ${stage} request failed with HTTP ${response.status} ${response.statusText || ''}`.trim(),
           stage,
-          response.status
+          response.status,
+          isRateLimit ? 'RATE_LIMITED' : 'UPSTREAM_ERROR'
+        );
+        if (isRateLimit) {
+          throw lastError;
+        }
+      } else if (!json || typeof json !== 'object') {
+        lastError = new OpenMeteoError(
+          `Open-Meteo ${stage} returned an empty or invalid response.`,
+          stage,
+          502,
+          'UPSTREAM_ERROR'
         );
       } else {
-        return await response.json();
+        return json;
       }
     } catch (err) {
+      if (err instanceof OpenMeteoError && err.code === 'RATE_LIMITED') {
+        throw err;
+      }
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
       const baseMessage = err instanceof Error ? err.message : String(err || 'Unknown fetch error');
       const causeMsg =
         typeof err === 'object' &&
@@ -890,7 +938,8 @@ async function fetchOpenMeteoJson(
       lastError = new OpenMeteoError(
         `Open-Meteo ${stage} request error: ${fullMessage}`,
         stage,
-        null
+        null,
+        isTimeout ? 'TIMEOUT' : 'UPSTREAM_ERROR'
       );
     }
 
@@ -899,116 +948,225 @@ async function fetchOpenMeteoJson(
     }
   }
 
-  throw lastError ?? new OpenMeteoError(`Open-Meteo ${stage} request failed`, stage, null);
+  throw lastError ?? new OpenMeteoError(`Open-Meteo ${stage} request failed`, stage, null, 'UPSTREAM_ERROR');
 }
 
-function buildSampleFallbackWeather(
-  locationName: string,
-  latParam: number | null,
-  lonParam: number | null,
-  lang: 'en' | 'kn'
-): Record<string, unknown> {
-  const today = new Date();
-  const daily = Array.from({ length: 5 }, (_, idx) => {
-    const d = new Date(today.getTime() + idx * 86400_000);
-    return {
-      date: d.toISOString().slice(0, 10),
-      weatherCode: idx === 2 ? 61 : idx === 3 ? 3 : 1,
-      tempMax: 32 - (idx === 2 ? 3 : 0),
-      tempMin: 21,
-      precipitationSumMm: idx === 2 ? 8.4 : idx === 3 ? 1.2 : 0,
-      precipitationProbabilityMax: idx === 2 ? 75 : idx === 3 ? 35 : 15,
-      windSpeedMaxKmh: 12 + idx * 2,
-    };
-  });
+function extractLatestSoilMoisture(weatherJson: any): {
+  time: string | null;
+  depth0to1cm: number | null;
+  depth3to9cm: number | null;
+  depth9to27cm: number | null;
+} {
+  const times: string[] = Array.isArray(weatherJson?.hourly?.time) ? weatherJson.hourly.time : [];
+  const d01: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_0_to_1cm)
+    ? weatherJson.hourly.soil_moisture_0_to_1cm
+    : [];
+  const d39: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_3_to_9cm)
+    ? weatherJson.hourly.soil_moisture_3_to_9cm
+    : [];
+  const d927: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_9_to_27cm)
+    ? weatherJson.hourly.soil_moisture_9_to_27cm
+    : [];
 
-  const baseName = locationName || 'Mysuru, Karnataka';
-  return {
-    source: 'SAMPLE_FALLBACK',
-    isSampleData: true,
-    locationName: `${baseName} (Sample Fallback)`,
-    latitude: latParam ?? 12.2958,
-    longitude: lonParam ?? 76.6394,
-    fetchedAt: today.toISOString(),
-    notice: localized(
-      lang,
-      'Live weather is temporarily unavailable. Showing sample fallback data (not live).',
-      'ನೇರ ಹವಾಮಾನ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಮಾದರಿ ಹವಾಮಾನ ಮಾಹಿತಿ ತೋರಿಸಲಾಗುತ್ತಿದೆ (ನೇರ ಮಾಹಿತಿ ಅಲ್ಲ).'
-    ),
-    current: {
-      temperatureC: 30.2,
-      humidityPct: 58,
-      precipitationMm: 0,
-      windSpeedKmh: 11.4,
-      weatherCode: 1,
-      precipitationProbabilityPct: 20,
-    },
-    daily,
+  if (times.length === 0) {
+    return { time: null, depth0to1cm: null, depth3to9cm: null, depth9to27cm: null };
+  }
+
+  // Pick the hourly entry matching weatherJson.current.time (or closest past hour in the same timezone)
+  const currentTime = typeof weatherJson?.current?.time === 'string' ? weatherJson.current.time : '';
+  const currentHourPrefix = currentTime.slice(0, 13);
+  let targetIdx = currentHourPrefix
+    ? times.findIndex((t) => typeof t === 'string' && t.slice(0, 13) === currentHourPrefix)
+    : -1;
+  if (targetIdx < 0) targetIdx = 0;
+
+  // Walk backwards at most 6 hours if the exact hour is null; never invent values
+  const pickAt = (arr: unknown[]): number | null => {
+    for (let i = targetIdx; i >= Math.max(0, targetIdx - 6); i -= 1) {
+      const val = asFiniteNumberOrNull(arr[i]);
+      if (val !== null) return val;
+    }
+    return null;
   };
+
+  return {
+    time: times[targetIdx] ?? null,
+    depth0to1cm: pickAt(d01),
+    depth3to9cm: pickAt(d39),
+    depth9to27cm: pickAt(d927),
+  };
+}
+
+function buildDailySoilMoistureMeans(weatherJson: any): Map<
+  string,
+  { depth0to1cm: number | null; depth3to9cm: number | null; depth9to27cm: number | null }
+> {
+  const times: string[] = Array.isArray(weatherJson?.hourly?.time) ? weatherJson.hourly.time : [];
+  const d01: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_0_to_1cm)
+    ? weatherJson.hourly.soil_moisture_0_to_1cm
+    : [];
+  const d39: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_3_to_9cm)
+    ? weatherJson.hourly.soil_moisture_3_to_9cm
+    : [];
+  const d927: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_9_to_27cm)
+    ? weatherJson.hourly.soil_moisture_9_to_27cm
+    : [];
+
+  const buckets = new Map<string, { a: number[]; b: number[]; c: number[] }>();
+  for (let i = 0; i < times.length; i += 1) {
+    const t = times[i];
+    if (typeof t !== 'string' || t.length < 10) continue;
+    const dateKey = t.slice(0, 10);
+    let bucket = buckets.get(dateKey);
+    if (!bucket) {
+      bucket = { a: [], b: [], c: [] };
+      buckets.set(dateKey, bucket);
+    }
+    const v01 = asFiniteNumberOrNull(d01[i]);
+    const v39 = asFiniteNumberOrNull(d39[i]);
+    const v927 = asFiniteNumberOrNull(d927[i]);
+    if (v01 !== null) bucket.a.push(v01);
+    if (v39 !== null) bucket.b.push(v39);
+    if (v927 !== null) bucket.c.push(v927);
+  }
+
+  const avgOrNull = (arr: number[]): number | null =>
+    arr.length > 0 ? Number((arr.reduce((s, v) => s + v, 0) / arr.length).toFixed(3)) : null;
+
+  const result = new Map<
+    string,
+    { depth0to1cm: number | null; depth3to9cm: number | null; depth9to27cm: number | null }
+  >();
+  for (const [dateKey, bucket] of buckets.entries()) {
+    result.set(dateKey, {
+      depth0to1cm: avgOrNull(bucket.a),
+      depth3to9cm: avgOrNull(bucket.b),
+      depth9to27cm: avgOrNull(bucket.c),
+    });
+  }
+  return result;
+}
+
+async function fetchOpenMeteoGeocode(query: string, count = 6): Promise<Record<string, unknown>> {
+  const safeCount = Math.max(1, Math.min(10, Math.floor(count)));
+  const url =
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}` +
+    `&count=${safeCount}&language=en&format=json`;
+  const geoJson = await fetchOpenMeteoJson(url, 'geocoding');
+  const rawResults = Array.isArray(geoJson?.results) ? geoJson.results : [];
+  const results = rawResults
+    .filter(
+      (r: any) =>
+        typeof r?.name === 'string' &&
+        typeof r?.latitude === 'number' &&
+        typeof r?.longitude === 'number'
+    )
+    .map((r: any) => ({
+      id: typeof r.id === 'number' ? r.id : undefined,
+      name: r.name,
+      admin1: typeof r.admin1 === 'string' ? r.admin1 : undefined,
+      admin2: typeof r.admin2 === 'string' ? r.admin2 : undefined,
+      country: typeof r.country === 'string' ? r.country : undefined,
+      countryCode: typeof r.country_code === 'string' ? r.country_code : undefined,
+      latitude: r.latitude,
+      longitude: r.longitude,
+      elevation: asFiniteNumberOrNull(r.elevation),
+      timezone: typeof r.timezone === 'string' ? r.timezone : undefined,
+    }));
+
+  return { results };
 }
 
 async function fetchOpenMeteoWeather(
   locationRaw: string,
   latParam: number | null,
-  lonParam: number | null
+  lonParam: number | null,
+  explicitLabel?: string
 ): Promise<Record<string, unknown>> {
   let lat = latParam;
   let lon = lonParam;
-  let resolvedName = locationRaw;
+  let resolvedName = explicitLabel?.trim() || locationRaw;
 
   if (lat === null || lon === null) {
-    const primarySearchName = locationRaw.split(',')[0].trim() || locationRaw.trim() || 'Mysuru';
-    const geoUrl =
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(primarySearchName)}` +
-      `&count=1&language=en&format=json`;
-    const geoJson = await fetchOpenMeteoJson(geoUrl, 'geocoding');
-    if (geoJson.results && geoJson.results.length > 0) {
-      const hit = geoJson.results[0];
-      lat = hit.latitude;
-      lon = hit.longitude;
-      resolvedName = [hit.name, hit.admin1, hit.country].filter(Boolean).join(', ');
-    } else {
-      lat = 12.2958;
-      lon = 76.6394;
-      resolvedName = 'Mysuru, Karnataka, India';
+    const primarySearchName = locationRaw.split(',')[0].trim() || locationRaw.trim();
+    if (!primarySearchName) {
+      throw new OpenMeteoError('Please enter a village, town, or city name.', 'geocoding', 400, 'NOT_FOUND');
     }
+    const geoData = await fetchOpenMeteoGeocode(primarySearchName, 1);
+    const hits = Array.isArray(geoData.results) ? (geoData.results as any[]) : [];
+    if (hits.length === 0) {
+      throw new OpenMeteoError(
+        `No location found matching "${primarySearchName}".`,
+        'geocoding',
+        404,
+        'NOT_FOUND'
+      );
+    }
+    const hit = hits[0];
+    lat = hit.latitude;
+    lon = hit.longitude;
+    resolvedName = [hit.name, hit.admin1, hit.country].filter(Boolean).join(', ');
+  } else if (!resolvedName) {
+    resolvedName = `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
   }
 
   const forecastUrl =
     `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
     `&current=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,wind_speed_10m` +
-    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max` +
-    `&timezone=auto&forecast_days=5`;
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,wind_speed_10m_max` +
+    `&hourly=soil_moisture_0_to_1cm,soil_moisture_3_to_9cm,soil_moisture_9_to_27cm` +
+    `&timezone=auto&forecast_days=7`;
 
   const weatherJson = await fetchOpenMeteoJson(forecastUrl, 'forecast');
+  const dailyDates: string[] = Array.isArray(weatherJson?.daily?.time) ? weatherJson.daily.time : [];
+  if (dailyDates.length === 0) {
+    throw new OpenMeteoError(
+      'Open-Meteo forecast did not return daily data.',
+      'forecast',
+      502,
+      'UPSTREAM_ERROR'
+    );
+  }
+
+  const dailySoilMeans = buildDailySoilMoistureMeans(weatherJson);
+  const currentSoilMoisture = extractLatestSoilMoisture(weatherJson);
 
   return {
     source: 'OPEN_METEO_LIVE',
     locationName: resolvedName,
-    latitude: lat,
-    longitude: lon,
-    timezone: weatherJson.timezone,
+    latitude: asFiniteNumberOrNull(weatherJson.latitude) ?? lat,
+    longitude: asFiniteNumberOrNull(weatherJson.longitude) ?? lon,
+    timezone: typeof weatherJson.timezone === 'string' ? weatherJson.timezone : undefined,
     fetchedAt: new Date().toISOString(),
     current: {
-      temperatureC: weatherJson.current?.temperature_2m ?? 28,
-      humidityPct: weatherJson.current?.relative_humidity_2m ?? 58,
-      precipitationMm: weatherJson.current?.precipitation ?? 0,
+      temperatureC: asFiniteNumberOrNull(weatherJson.current?.temperature_2m),
+      humidityPct: asFiniteNumberOrNull(weatherJson.current?.relative_humidity_2m),
+      precipitationMm: asFiniteNumberOrNull(weatherJson.current?.precipitation),
       precipitationProbabilityPct:
-        weatherJson.current?.precipitation_probability ??
-        weatherJson.daily?.precipitation_probability_max?.[0] ??
-        10,
-      windSpeedKmh: weatherJson.current?.wind_speed_10m ?? 9,
-      weatherCode: weatherJson.current?.weather_code ?? 1,
+        asFiniteNumberOrNull(weatherJson.current?.precipitation_probability) ??
+        asFiniteNumberOrNull(weatherJson.daily?.precipitation_probability_max?.[0]),
+      windSpeedKmh: asFiniteNumberOrNull(weatherJson.current?.wind_speed_10m),
+      weatherCode: asFiniteNumberOrNull(weatherJson.current?.weather_code),
     },
-    daily: (weatherJson.daily?.time || []).map((date: string, idx: number) => ({
-      date,
-      weatherCode: weatherJson.daily.weather_code?.[idx] ?? 1,
-      tempMax: weatherJson.daily.temperature_2m_max?.[idx] ?? 31,
-      tempMin: weatherJson.daily.temperature_2m_min?.[idx] ?? 20,
-      precipitationSumMm: weatherJson.daily.precipitation_sum?.[idx] ?? 0,
-      precipitationProbabilityMax: weatherJson.daily.precipitation_probability_max?.[idx] ?? 10,
-      windSpeedMaxKmh: weatherJson.daily.wind_speed_10m_max?.[idx] ?? 12,
-    })),
+    soilMoisture: currentSoilMoisture,
+    daily: dailyDates.map((date: string, idx: number) => {
+      const soilAvg = dailySoilMeans.get(date);
+      return {
+        date,
+        weatherCode: asFiniteNumberOrNull(weatherJson.daily.weather_code?.[idx]),
+        tempMax: asFiniteNumberOrNull(weatherJson.daily.temperature_2m_max?.[idx]),
+        tempMin: asFiniteNumberOrNull(weatherJson.daily.temperature_2m_min?.[idx]),
+        precipitationSumMm: asFiniteNumberOrNull(weatherJson.daily.precipitation_sum?.[idx]),
+        precipitationProbabilityMax: asFiniteNumberOrNull(
+          weatherJson.daily.precipitation_probability_max?.[idx]
+        ),
+        et0Mm: asFiniteNumberOrNull(weatherJson.daily.et0_fao_evapotranspiration?.[idx]),
+        windSpeedMaxKmh: asFiniteNumberOrNull(weatherJson.daily.wind_speed_10m_max?.[idx]),
+        soilMoisture0to1cm: soilAvg?.depth0to1cm ?? null,
+        soilMoisture3to9cm: soilAvg?.depth3to9cm ?? null,
+        soilMoisture9to27cm: soilAvg?.depth9to27cm ?? null,
+      };
+    }),
   };
 }
 
@@ -1134,6 +1292,8 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
             'https://firestore.googleapis.com',
             'https://accounts.google.com',
             'wss://*.firestore.googleapis.com',
+            'https://api.open-meteo.com',
+            'https://geocoding-api.open-meteo.com',
           ],
           frameSrc: [
             "'self'",
@@ -1316,18 +1476,85 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
   // 2. WEATHER API PROXY (Open-Meteo + Cache + In-Flight Dedupe)
   // ============================================================
 
+  app.get('/api/weather/geocode', weatherLimiter, async (req: AuthenticatedRequest, res) => {
+    const lang = resolveReqLang(req);
+    const name = String(req.query.name || '').trim().slice(0, 100);
+    const countRaw = Number(req.query.count || 6);
+    const count = Number.isFinite(countRaw) ? Math.max(1, Math.min(10, Math.floor(countRaw))) : 6;
+
+    if (name.length < 2) {
+      return res.status(400).json({
+        error: localized(
+          lang,
+          'Enter at least 2 characters to search for a village or city.',
+          'ಊರು ಅಥವಾ ನಗರ ಹುಡುಕಲು ಕನಿಷ್ಠ 2 ಅಕ್ಷರಗಳನ್ನು ನಮೂದಿಸಿ.'
+        ),
+        code: 'INVALID_QUERY',
+      });
+    }
+
+    try {
+      const cacheKey = `${name.toLowerCase()}:${count}`;
+      const cached = geocodeCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAtMs) {
+        return res.json(cached.data);
+      }
+
+      const data = await fetchOpenMeteoGeocode(name, count);
+      if (geocodeCache.size >= WEATHER_CACHE_MAX_ENTRIES && !geocodeCache.has(cacheKey)) {
+        const oldest = geocodeCache.keys().next().value;
+        if (oldest) geocodeCache.delete(oldest);
+      }
+      geocodeCache.set(cacheKey, { expiresAtMs: Date.now() + WEATHER_CACHE_TTL_MS, data });
+      return res.json(data);
+    } catch (err) {
+      const code = err instanceof OpenMeteoError ? err.code : 'UPSTREAM_ERROR';
+      const status = code === 'RATE_LIMITED' ? 429 : code === 'TIMEOUT' ? 504 : 502;
+      console.error(
+        JSON.stringify({
+          time: new Date().toISOString(),
+          requestId: req.requestId,
+          route: '/api/weather/geocode',
+          name,
+          code,
+          message: err instanceof Error ? err.message : String(err),
+        })
+      );
+      return res.status(status).json({
+        code,
+        error:
+          code === 'RATE_LIMITED'
+            ? localized(
+                lang,
+                'Open-Meteo geocoding rate limit reached. Please try again shortly.',
+                'Open-Meteo ಸ್ಥಳ ಹುಡುಕಾಟ ಮಿತಿ ತಲುಪಿದೆ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ.'
+              )
+            : localized(
+                lang,
+                'Could not search locations from Open-Meteo right now.',
+                'ಈಗ Open-Meteo ಮೂಲಕ ಸ್ಥಳ ಹುಡುಕಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.'
+              ),
+      });
+    }
+  });
+
   app.get('/api/weather', weatherLimiter, async (req: AuthenticatedRequest, res) => {
     const lang = resolveReqLang(req);
-    const location = String(req.query.location || 'Mysuru, Karnataka').trim().slice(0, 100);
+    const location = String(req.query.location || '').trim().slice(0, 120);
+    const labelParam = String(req.query.name || '').trim().slice(0, 120);
     let latParam: number | null = null;
     let lonParam: number | null = null;
 
     try {
-      const latRaw = req.query.lat !== undefined ? Number(req.query.lat) : null;
-      const lonRaw = req.query.lon !== undefined ? Number(req.query.lon) : null;
+      const hasLat = req.query.lat !== undefined && String(req.query.lat).trim() !== '';
+      const hasLon = req.query.lon !== undefined && String(req.query.lon).trim() !== '';
 
-      if (latRaw !== null && lonRaw !== null) {
+      if (hasLat || hasLon) {
+        const latRaw = Number(req.query.lat);
+        const lonRaw = Number(req.query.lon);
         if (
+          !hasLat ||
+          !hasLon ||
           !Number.isFinite(latRaw) ||
           !Number.isFinite(lonRaw) ||
           latRaw < -90 ||
@@ -1336,16 +1563,28 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
           lonRaw > 180
         ) {
           return res.status(400).json({
+            code: 'INVALID_COORDS',
             error: localized(lang, 'Invalid latitude or longitude coordinates.', 'ತಪ್ಪಾದ ಅಕ್ಷಾಂಶ ಅಥವಾ ರೇಖಾಂಶ.'),
           });
         }
-        latParam = Number(latRaw.toFixed(2));
-        lonParam = Number(lonRaw.toFixed(2));
+        latParam = Number(latRaw.toFixed(4));
+        lonParam = Number(lonRaw.toFixed(4));
+      }
+
+      if (latParam === null && !location) {
+        return res.status(400).json({
+          code: 'MISSING_LOCATION',
+          error: localized(
+            lang,
+            'Provide a village/city name or latitude and longitude.',
+            'ಊರು/ನಗರದ ಹೆಸರು ಅಥವಾ ಅಕ್ಷಾಂಶ ಮತ್ತು ರೇಖಾಂಶವನ್ನು ನೀಡಿ.'
+          ),
+        });
       }
 
       const cacheKey =
         latParam !== null && lonParam !== null
-          ? `coords:${latParam.toFixed(2)},${lonParam.toFixed(2)}`
+          ? `coords:${latParam.toFixed(3)},${lonParam.toFixed(3)}:${labelParam.toLowerCase()}`
           : `loc:${location.toLowerCase()}`;
 
       const now = Date.now();
@@ -1356,7 +1595,7 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
 
       let inFlight = weatherInFlight.get(cacheKey);
       if (!inFlight) {
-        inFlight = fetchOpenMeteoWeather(location, latParam, lonParam)
+        inFlight = fetchOpenMeteoWeather(location, latParam, lonParam, labelParam || location)
           .then((data) => {
             if (weatherCache.size >= WEATHER_CACHE_MAX_ENTRIES && !weatherCache.has(cacheKey)) {
               const oldest = weatherCache.keys().next().value;
@@ -1376,18 +1615,8 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
     } catch (err) {
       const openMeteoStatus = err instanceof OpenMeteoError ? err.status : null;
       const stage = err instanceof OpenMeteoError ? err.stage : 'unknown';
+      const code = err instanceof OpenMeteoError ? err.code : 'UPSTREAM_ERROR';
       const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown weather error');
-      const causeMsg =
-        typeof err === 'object' &&
-        err !== null &&
-        'cause' in err &&
-        (err as { cause?: unknown }).cause instanceof Error
-          ? ((err as { cause: Error }).cause.message || '')
-          : '';
-      const errorMessage = (causeMsg && !rawMessage.includes(causeMsg)
-        ? `${rawMessage} (${causeMsg})`
-        : rawMessage
-      ).slice(0, 500);
 
       console.error(
         JSON.stringify({
@@ -1396,12 +1625,42 @@ export function createApiApp(options: { attachErrorHandler?: boolean } = {}): Ex
           route: '/api/weather',
           location,
           stage,
+          code,
           openMeteoStatus,
-          message: errorMessage,
+          message: rawMessage.slice(0, 500),
         })
       );
 
-      return res.status(200).json(buildSampleFallbackWeather(location, latParam, lonParam, lang));
+      if (code === 'NOT_FOUND') {
+        return res.status(404).json({
+          code,
+          error: localized(
+            lang,
+            `Location "${location}" was not found. Please search for a nearby town or village.`,
+            `"${location}" ಸ್ಥಳ ಸಿಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಸಮೀಪದ ಊರು ಅಥವಾ ನಗರವನ್ನು ಹುಡುಕಿ.`
+          ),
+        });
+      }
+
+      if (code === 'RATE_LIMITED') {
+        return res.status(429).json({
+          code,
+          error: localized(
+            lang,
+            'Open-Meteo daily API request limit reached on the server. Please try again later.',
+            'ಸರ್ವರ್‌ನಲ್ಲಿ Open-Meteo ದೈನಂದಿನ API ಮಿತಿ ತಲುಪಿದೆ. ದಯವಿಟ್ಟು ನಂತರ ಪ್ರಯತ್ನಿಸಿ.'
+          ),
+        });
+      }
+
+      return res.status(code === 'TIMEOUT' ? 504 : 502).json({
+        code,
+        error: localized(
+          lang,
+          'Live weather data from Open-Meteo is temporarily unavailable. No fallback values are shown.',
+          'Open-Meteo ನೇರ ಹವಾಮಾನ ಮಾಹಿತಿ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಯಾವುದೇ ಊಹಾತ್ಮಕ ಮೌಲ್ಯಗಳನ್ನು ತೋರಿಸಲಾಗುವುದಿಲ್ಲ.'
+        ),
+      });
     }
   });
 

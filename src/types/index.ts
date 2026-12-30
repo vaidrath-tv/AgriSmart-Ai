@@ -176,6 +176,22 @@ export interface IrrigationDecisionResult {
   targetMoistureMin: number;
   rainfallProbability: number;
   tankLevelAtDecision: number;
+  fao56Daily?: Fao56DailyWaterResult | null;
+}
+
+export type IrrigationMethod = 'DRIP' | 'SPRINKLER' | 'SURFACE' | 'CUSTOM';
+
+export interface Fao56DailyWaterResult {
+  et0Mm: number | null;
+  kc: number;
+  kcStageLabel: string;
+  etcMm: number | null;
+  precipitationMm: number | null;
+  effectiveRainfallMm: number | null;
+  netIrrigationMm: number | null;
+  fieldAreaSqm: number;
+  irrigationEfficiency: number;
+  recommendedLiters: number | null;
 }
 
 export interface AiRecommendationRecord extends IrrigationDecisionResult {
@@ -226,14 +242,38 @@ export interface AppNotification {
   createdAtMs: number;
 }
 
+export interface GeocodingLocation {
+  id?: number;
+  name: string;
+  admin1?: string;
+  admin2?: string;
+  country?: string;
+  countryCode?: string;
+  latitude: number;
+  longitude: number;
+  elevation: number | null;
+  timezone?: string;
+}
+
+export interface WeatherSoilMoistureSnapshot {
+  time: string | null;
+  depth0to1cm: number | null;
+  depth3to9cm: number | null;
+  depth9to27cm: number | null;
+}
+
 export interface WeatherForecastDay {
   date: string;
-  weatherCode: number;
-  tempMax: number;
-  tempMin: number;
-  precipitationSumMm: number;
-  precipitationProbabilityMax: number;
-  windSpeedMaxKmh: number;
+  weatherCode: number | null;
+  tempMax: number | null;
+  tempMin: number | null;
+  precipitationSumMm: number | null;
+  precipitationProbabilityMax: number | null;
+  et0Mm: number | null;
+  windSpeedMaxKmh: number | null;
+  soilMoisture0to1cm?: number | null;
+  soilMoisture3to9cm?: number | null;
+  soilMoisture9to27cm?: number | null;
 }
 
 export interface WeatherData {
@@ -241,15 +281,17 @@ export interface WeatherData {
   locationName: string;
   latitude: number;
   longitude: number;
+  timezone?: string;
   fetchedAt: string;
   current: {
     temperatureC: number | null;
     humidityPct: number | null;
-    precipitationMm: number;
+    precipitationMm: number | null;
     windSpeedKmh: number | null;
-    weatherCode: number;
-    precipitationProbabilityPct: number;
+    weatherCode: number | null;
+    precipitationProbabilityPct: number | null;
   };
+  soilMoisture?: WeatherSoilMoistureSnapshot;
   daily: WeatherForecastDay[];
 }
 

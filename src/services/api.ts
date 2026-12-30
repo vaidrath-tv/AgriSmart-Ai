@@ -245,46 +245,253 @@ async function authedApiFetchJson<T = any>(
   }
 }
 
-export async function fetchWeatherForLocation(location: string): Promise<WeatherData> {
-  return apiFetchJson<WeatherData>(
-    `/api/weather?location=${encodeURIComponent(location)}`,
-    { method: 'GET' },
-    12_000,
-    'Weather API request failed.'
-  );
+export interface WeatherQuery {
+  location?: string;
+  lat?: number;
+  lon?: number;
+  label?: string;
 }
 
-export function getSampleFallbackWeather(locationName: string): WeatherData {
-  const today = new Date();
-  const daily = Array.from({ length: 5 }, (_, idx) => {
-    const d = new Date(today.getTime() + idx * 86400_000);
-    return {
-      date: d.toISOString().slice(0, 10),
-      weatherCode: idx === 2 ? 61 : idx === 3 ? 3 : 1,
-      tempMax: 32 - (idx === 2 ? 3 : 0),
-      tempMin: 21,
-      precipitationSumMm: idx === 2 ? 8.4 : idx === 3 ? 1.2 : 0,
-      precipitationProbabilityMax: idx === 2 ? 75 : idx === 3 ? 35 : 15,
-      windSpeedMaxKmh: 12 + idx * 2,
-    };
-  });
+function asFiniteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function normalizeOpenMeteoForecastClient(
+  weatherJson: any,
+  lat: number,
+  lon: number,
+  locationName: string
+): WeatherData {
+  const dailyDates: string[] = Array.isArray(weatherJson?.daily?.time) ? weatherJson.daily.time : [];
+  if (dailyDates.length === 0) {
+    throw new Error('Open-Meteo returned an empty forecast response.');
+  }
+
+  const hTimes: string[] = Array.isArray(weatherJson?.hourly?.time) ? weatherJson.hourly.time : [];
+  const d01: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_0_to_1cm)
+    ? weatherJson.hourly.soil_moisture_0_to_1cm
+    : [];
+  const d39: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_3_to_9cm)
+    ? weatherJson.hourly.soil_moisture_3_to_9cm
+    : [];
+  const d927: unknown[] = Array.isArray(weatherJson?.hourly?.soil_moisture_9_to_27cm)
+    ? weatherJson.hourly.soil_moisture_9_to_27cm
+    : [];
+
+  const buckets = new Map<string, { a: number[]; b: number[]; c: number[] }>();
+  for (let i = 0; i < hTimes.length; i += 1) {
+    const t = hTimes[i];
+    if (typeof t !== 'string' || t.length < 10) continue;
+    const dateKey = t.slice(0, 10);
+    let bucket = buckets.get(dateKey);
+    if (!bucket) {
+      bucket = { a: [], b: [], c: [] };
+      buckets.set(dateKey, bucket);
+    }
+    const v01 = asFiniteNumberOrNull(d01[i]);
+    const v39 = asFiniteNumberOrNull(d39[i]);
+    const v927 = asFiniteNumberOrNull(d927[i]);
+    if (v01 !== null) bucket.a.push(v01);
+    if (v39 !== null) bucket.b.push(v39);
+    if (v927 !== null) bucket.c.push(v927);
+  }
+
+  const avgOrNull = (arr: number[]): number | null =>
+    arr.length > 0 ? Number((arr.reduce((s, v) => s + v, 0) / arr.length).toFixed(3)) : null;
+
+  const currentTime = typeof weatherJson?.current?.time === 'string' ? weatherJson.current.time : '';
+  const hourPrefix = currentTime.slice(0, 13);
+  let targetIdx = hourPrefix
+    ? hTimes.findIndex((t) => typeof t === 'string' && t.slice(0, 13) === hourPrefix)
+    : -1;
+  if (targetIdx < 0) targetIdx = 0;
+
+  const pickAt = (arr: unknown[]): number | null => {
+    for (let i = targetIdx; i >= Math.max(0, targetIdx - 6); i -= 1) {
+      const v = asFiniteNumberOrNull(arr[i]);
+      if (v !== null) return v;
+    }
+    return null;
+  };
 
   return {
-    source: 'SAMPLE_FALLBACK',
-    locationName: `${locationName || 'Mysuru, Karnataka'} (Sample Fallback)`,
-    latitude: 12.2958,
-    longitude: 76.6394,
+    source: 'OPEN_METEO_LIVE',
+    locationName,
+    latitude: asFiniteNumberOrNull(weatherJson.latitude) ?? lat,
+    longitude: asFiniteNumberOrNull(weatherJson.longitude) ?? lon,
+    timezone: typeof weatherJson.timezone === 'string' ? weatherJson.timezone : undefined,
     fetchedAt: new Date().toISOString(),
     current: {
-      temperatureC: 30.2,
-      humidityPct: 58,
-      precipitationMm: 0,
-      windSpeedKmh: 11.4,
-      weatherCode: 1,
-      precipitationProbabilityPct: 20,
+      temperatureC: asFiniteNumberOrNull(weatherJson.current?.temperature_2m),
+      humidityPct: asFiniteNumberOrNull(weatherJson.current?.relative_humidity_2m),
+      precipitationMm: asFiniteNumberOrNull(weatherJson.current?.precipitation),
+      precipitationProbabilityPct:
+        asFiniteNumberOrNull(weatherJson.current?.precipitation_probability) ??
+        asFiniteNumberOrNull(weatherJson.daily?.precipitation_probability_max?.[0]),
+      windSpeedKmh: asFiniteNumberOrNull(weatherJson.current?.wind_speed_10m),
+      weatherCode: asFiniteNumberOrNull(weatherJson.current?.weather_code),
     },
-    daily,
+    soilMoisture: {
+      time: hTimes[targetIdx] ?? null,
+      depth0to1cm: pickAt(d01),
+      depth3to9cm: pickAt(d39),
+      depth9to27cm: pickAt(d927),
+    },
+    daily: dailyDates.map((date: string, idx: number) => {
+      const b = buckets.get(date);
+      return {
+        date,
+        weatherCode: asFiniteNumberOrNull(weatherJson.daily.weather_code?.[idx]),
+        tempMax: asFiniteNumberOrNull(weatherJson.daily.temperature_2m_max?.[idx]),
+        tempMin: asFiniteNumberOrNull(weatherJson.daily.temperature_2m_min?.[idx]),
+        precipitationSumMm: asFiniteNumberOrNull(weatherJson.daily.precipitation_sum?.[idx]),
+        precipitationProbabilityMax: asFiniteNumberOrNull(
+          weatherJson.daily.precipitation_probability_max?.[idx]
+        ),
+        et0Mm: asFiniteNumberOrNull(weatherJson.daily.et0_fao_evapotranspiration?.[idx]),
+        windSpeedMaxKmh: asFiniteNumberOrNull(weatherJson.daily.wind_speed_10m_max?.[idx]),
+        soilMoisture0to1cm: b ? avgOrNull(b.a) : null,
+        soilMoisture3to9cm: b ? avgOrNull(b.b) : null,
+        soilMoisture9to27cm: b ? avgOrNull(b.c) : null,
+      };
+    }),
   };
+}
+
+async function fetchDirectOpenMeteoWeather(query: WeatherQuery): Promise<WeatherData> {
+  let lat = query.lat;
+  let lon = query.lon;
+  let label = query.label?.trim() || query.location?.trim() || '';
+
+  if (lat === undefined || lon === undefined) {
+    const searchName = (query.location || '').split(',')[0].trim();
+    if (!searchName) {
+      throw new Error('Please enter a village, town, or city name.');
+    }
+    const geoRes = await fetch(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(searchName)}&count=1&language=en&format=json`,
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) }
+    );
+    const geoJson = await geoRes.json();
+    if (geoJson?.error === true) {
+      throw new Error(geoJson.reason || 'Open-Meteo geocoding request failed.');
+    }
+    if (!Array.isArray(geoJson?.results) || geoJson.results.length === 0) {
+      throw new Error(`No location found matching "${searchName}".`);
+    }
+    const hit = geoJson.results[0];
+    lat = hit.latitude;
+    lon = hit.longitude;
+    label = [hit.name, hit.admin1, hit.country].filter(Boolean).join(', ');
+  } else if (!label) {
+    label = `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
+  }
+
+  const forecastUrl =
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+    `&current=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,wind_speed_10m` +
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,wind_speed_10m_max` +
+    `&hourly=soil_moisture_0_to_1cm,soil_moisture_3_to_9cm,soil_moisture_9_to_27cm` +
+    `&timezone=auto&forecast_days=7`;
+
+  const res = await fetch(forecastUrl, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  const json = await res.json();
+  if (json?.error === true) {
+    throw new Error(json.reason || 'Open-Meteo forecast request failed.');
+  }
+  if (!res.ok) {
+    throw new Error(`Open-Meteo forecast failed (HTTP ${res.status}).`);
+  }
+  return normalizeOpenMeteoForecastClient(json, lat!, lon!, label);
+}
+
+export async function searchLocations(
+  name: string,
+  count = 6
+): Promise<Array<{
+  id?: number;
+  name: string;
+  admin1?: string;
+  admin2?: string;
+  country?: string;
+  countryCode?: string;
+  latitude: number;
+  longitude: number;
+  elevation: number | null;
+  timezone?: string;
+}>> {
+  const trimmed = name.trim();
+  if (trimmed.length < 2) return [];
+
+  try {
+    const data = await apiFetchJson<{ results?: any[] }>(
+      `/api/weather/geocode?name=${encodeURIComponent(trimmed)}&count=${count}`,
+      { method: 'GET' },
+      10_000,
+      'Location search failed.'
+    );
+    return Array.isArray(data?.results) ? data.results : [];
+  } catch (err) {
+    if (err instanceof ApiHttpError && err.status === 429) {
+      const geoRes = await fetch(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=${count}&language=en&format=json`,
+        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) }
+      );
+      const geoJson = await geoRes.json();
+      if (geoJson?.error === true) {
+        throw new Error(geoJson.reason || 'Open-Meteo geocoding rate limit reached.');
+      }
+      if (!geoRes.ok) {
+        throw new Error(`Location search failed (HTTP ${geoRes.status}).`);
+      }
+      return Array.isArray(geoJson?.results)
+        ? geoJson.results.map((r: any) => ({
+            id: typeof r.id === 'number' ? r.id : undefined,
+            name: r.name,
+            admin1: r.admin1,
+            admin2: r.admin2,
+            country: r.country,
+            countryCode: r.country_code,
+            latitude: r.latitude,
+            longitude: r.longitude,
+            elevation: asFiniteNumberOrNull(r.elevation),
+            timezone: r.timezone,
+          }))
+        : [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchWeatherForLocation(input: string | WeatherQuery): Promise<WeatherData> {
+  const query: WeatherQuery = typeof input === 'string' ? { location: input } : input;
+  const params = new URLSearchParams();
+  if (typeof query.lat === 'number' && typeof query.lon === 'number') {
+    params.set('lat', String(query.lat));
+    params.set('lon', String(query.lon));
+    if (query.label) params.set('name', query.label);
+  } else if (query.location) {
+    params.set('location', query.location);
+  }
+
+  try {
+    return await apiFetchJson<WeatherData>(
+      `/api/weather?${params.toString()}`,
+      { method: 'GET' },
+      12_000,
+      'Weather API request failed.'
+    );
+  } catch (err) {
+    // If the shared server IP hit Open-Meteo's per-IP daily quota, retry directly from the user's browser
+    // for genuine live Open-Meteo data (never fabricated values).
+    if (err instanceof ApiHttpError && err.status === 429) {
+      return fetchDirectOpenMeteoWeather(query);
+    }
+    throw err;
+  }
 }
 
 export async function fetchAiDecisionExplanation(params: {

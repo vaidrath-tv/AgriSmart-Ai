@@ -23,9 +23,9 @@ import {
   fetchServerDevices,
   fetchWeatherForLocation,
   getOrCreateDemoSession,
-  getSampleFallbackWeather,
   registerEsp32Device,
   submitValidatedIrrigationCommand,
+  WeatherQuery,
 } from './services/api';
 import {
   createFarmDoc,
@@ -348,15 +348,16 @@ export default function App() {
     [firebaseUser, isDemoSandbox, ownerId, profile?.notificationsEnabled, selectedFarm?.id, selectedField?.id]
   );
 
-  // Weather fetcher
-  const refreshWeather = useCallback(async (location: string) => {
+  // Weather fetcher (never falls back to fabricated sample data)
+  const refreshWeather = useCallback(async (queryOrLocation: string | WeatherQuery) => {
     setWeatherLoading(true);
     setWeatherError('');
     try {
-      const data = await fetchWeatherForLocation(location);
+      const data = await fetchWeatherForLocation(queryOrLocation);
       setWeather(data);
     } catch (err: any) {
-      setWeatherError(err?.message || 'Unable to fetch Open-Meteo weather data.');
+      setWeather(null);
+      setWeatherError(err?.message || 'Unable to fetch live Open-Meteo weather data.');
     } finally {
       setWeatherLoading(false);
     }
@@ -895,7 +896,7 @@ export default function App() {
             curr,
             f,
             selectedFarm?.tankCapacityLiters || 5000,
-            weather?.current.precipitationProbabilityPct
+            weather?.current.precipitationProbabilityPct ?? undefined
           );
           next[f.id] = updated;
 
@@ -1460,15 +1461,14 @@ export default function App() {
         <WeatherPage
           language={language}
           farmLocation={selectedFarm?.location || profile.farmLocation || 'Mysuru, Karnataka'}
+          fields={fields}
+          selectedField={selectedField}
+          onSelectField={setSelectedFieldId}
           weather={weather}
           loading={weatherLoading}
           error={weatherError}
           units={profile.units}
           onRefreshWeather={refreshWeather}
-          onUseSampleFallback={(loc) => {
-            setWeather(getSampleFallbackWeather(loc));
-            setWeatherError('');
-          }}
         />
       )}
 

@@ -531,7 +531,10 @@ export function decisionTitle(
   }
 }
 
-export function weatherCodeLabel(lang: LanguageCode, code: number): string {
+export function weatherCodeLabel(lang: LanguageCode, code: number | null): string {
+  if (code === null || !Number.isFinite(code)) {
+    return lang === 'kn' ? 'ಮಾಹಿತಿ ಇಲ್ಲ' : 'No data';
+  }
   if (lang === 'kn') {
     if (code === 0) return 'ಶುಭ್ರ ಆಕಾಶ';
     if (code <= 3) return 'ಭಾಗಶಃ ಮೋಡ ಕವಿದಿದೆ';
